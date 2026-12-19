@@ -3,6 +3,8 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
+  tags:
+    - 'v*'
 permissions:
   contents: write
 jobs:
@@ -10,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -104,61 +107,83 @@ jobs:
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
                   val sp = getSharedPreferences("p", MODE_PRIVATE)
-                  val col = LinearLayout(this)
-                  col.orientation = LinearLayout.VERTICAL
-                  col.setPadding(48, 96, 48, 48)
-                  val sv = ScrollView(this)
-                  sv.addView(col)
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 96, 48, 48)
+                  }
+                  val sv = ScrollView(this).apply { addView(col) }
                   setContentView(sv)
+
                   fun text(t: String, sz: Float) {
-                      val v = TextView(this); v.text = t; v.textSize = sz; v.setPadding(0, 24, 0, 8); col.addView(v)
+                      col.addView(TextView(this).apply {
+                          text = t
+                          textSize = sz
+                          setPadding(0, 24, 0, 8)
+                      })
                   }
                   fun seek(name: String, key: String, max: Int, def: Int, fmt: (Int) -> String) {
-                      val l = TextView(this); l.textSize = 16f; l.setPadding(0, 28, 0, 6); col.addView(l)
-                      val s = SeekBar(this); s.max = max; s.progress = sp.getInt(key, def)
-                      l.text = name + ": " + fmt(s.progress)
+                      val l = TextView(this).apply { textSize = 16f; setPadding(0, 28, 0, 6) }
+                      val s = SeekBar(this).apply { this.max = max; progress = sp.getInt(key, def) }
+                      l.text = "$name: ${fmt(s.progress)}"
                       s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(sb: SeekBar, p: Int, u: Boolean) {
-                              l.text = name + ": " + fmt(p); sp.edit().putInt(key, p).apply()
+                              l.text = "$name: ${fmt(p)}"
+                              sp.edit().putInt(key, p).apply()
                           }
                           override fun onStartTrackingTouch(sb: SeekBar) {}
                           override fun onStopTrackingTouch(sb: SeekBar) {}
                       })
-                      col.addView(s)
+                      col.addView(l); col.addView(s)
                   }
                   fun sw(name: String, key: String, def: Boolean) {
-                      val s = Switch(this); s.text = name; s.textSize = 16f; s.isChecked = sp.getBoolean(key, def)
-                      s.setPadding(0, 24, 0, 24)
-                      s.setOnCheckedChangeListener { _, c -> sp.edit().putBoolean(key, c).apply() }
-                      col.addView(s)
+                      col.addView(Switch(this).apply {
+                          text = name
+                          textSize = 16f
+                          isChecked = sp.getBoolean(key, def)
+                          setPadding(0, 24, 0, 24)
+                          setOnCheckedChangeListener { _, c -> sp.edit().putBoolean(key, c).apply() }
+                      })
                   }
+
                   text("ChessScan", 28f)
                   text("Quét bàn cờ trên màn hình theo thời gian thực, Stockfish chỉ nước đi tốt nhất.", 15f)
                   seek("Độ mạnh Stockfish (Skill)", "skill", 20, 20) { "$it" }
                   seek("Thời gian nghĩ mỗi nước", "msp", 40, 8) { "${200 + it * 100} ms" }
                   sw("Bàn cờ đang lật (Đen ở dưới)", "flip", false)
                   sw("Vẽ mũi tên lên bàn cờ", "arrow", true)
-                  val go = Button(this)
-                  go.text = "Bắt đầu quét"
-                  go.setOnClickListener {
-                      if (!Settings.canDrawOverlays(this)) {
-                          Toast.makeText(this, "Bật “Hiển thị trên ứng dụng khác” rồi bấm lại", Toast.LENGTH_LONG).show()
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                      } else startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
+
+                  val go = Button(this).apply {
+                      text = "Bắt đầu quét"
+                      setOnClickListener {
+                          if (!Settings.canDrawOverlays(this@MainActivity)) {
+                              Toast.makeText(this@MainActivity, "Bật “Hiển thị trên ứng dụng khác” rồi bấm lại", Toast.LENGTH_LONG).show()
+                              startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                          } else {
+                              @Suppress("DEPRECATION")
+                              startActivityForResult(
+                                  getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),
+                                  1
+                              )
+                          }
+                      }
                   }
                   col.addView(go)
-                  text("Cách dùng: mở stream (giữ nguyên hướng màn hình), bấm Vùng rồi chạm 2 góc bàn cờ, bấm Học khi bàn cờ đang ở thế ban đầu. Skill chỉ có hiệu lực ở lần Bắt đầu sau.", 14f)
+                  text("Cách dùng: mở stream (giữ nguyên hướng màn hình), bấm Vùng rồi chạm 2 góc bàn cờ, bấm Học khi bàn cờ đang ở thế ban đầu. Skill áp dụng ở lần Bắt đầu sau.", 14f)
               }
 
+              @Deprecated("Deprecated in Java")
               override fun onActivityResult(rq: Int, rc: Int, d: Intent?) {
                   if (rq == 1 && rc == RESULT_OK && d != null) {
-                      startForegroundService(Intent(this, CapService::class.java).putExtra("rc", rc).putExtra("d", d))
+                      startForegroundService(
+                          Intent(this, CapService::class.java)
+                              .putExtra("rc", rc)
+                              .putExtra("d", d)
+                      )
                       moveTaskToBack(true)
                   }
               }
           }
           KTEOF
-          mkdir -p app/src/main/java/com/example/chessscan
           cat > app/src/main/java/com/example/chessscan/Rec.kt <<'KTEOF'
           package com.example.chessscan
 
@@ -179,17 +204,24 @@ jobs:
               }
 
               fun prep(px: IntArray, s: Int, r: Int, c: Int): Prep {
-                  val q = s / 8f
+                  val safeS = max(8, s)
+                  val q = safeS / 8f
                   val d = FloatArray(N * N * 3)
                   for (ty in 0 until N) for (tx in 0 until N) {
-                      val xa = (c * q + tx * q / N).toInt()
-                      val xb = max(xa + 1, (c * q + (tx + 1) * q / N).toInt())
-                      val ya = (r * q + ty * q / N).toInt()
-                      val yb = max(ya + 1, (r * q + (ty + 1) * q / N).toInt())
+                      val xa = min(safeS - 1, (c * q + tx * q / N).toInt())
+                      val xb = max(xa + 1, min(safeS, (c * q + (tx + 1) * q / N).toInt()))
+                      val ya = min(safeS - 1, (r * q + ty * q / N).toInt())
+                      val yb = max(ya + 1, min(safeS, (r * q + (ty + 1) * q / N).toInt()))
                       var sr = 0f; var sg = 0f; var sb = 0f; var cnt = 0
-                      for (y in ya until min(yb, s)) for (x in xa until min(xb, s)) {
-                          val v = px[y * s + x]
-                          sr += (v shr 16) and 255; sg += (v shr 8) and 255; sb += v and 255; cnt++
+                      for (y in ya until yb) for (x in xa until xb) {
+                          val idx = y * safeS + x
+                          if (idx in px.indices) {
+                              val v = px[idx]
+                              sr += (v shr 16) and 255
+                              sg += (v shr 8) and 255
+                              sb += v and 255
+                              cnt++
+                          }
                       }
                       if (cnt == 0) cnt = 1
                       val k = (ty * N + tx) * 3
@@ -209,7 +241,10 @@ jobs:
                       var lo = -1; var hi = -1
                       for (x in 0 until N) {
                           val k = (y * N + x) * 3
-                          if (abs(d[k] - bg[0]) + abs(d[k + 1] - bg[1]) + abs(d[k + 2] - bg[2]) > 80) { if (lo < 0) lo = x; hi = x }
+                          if (abs(d[k] - bg[0]) + abs(d[k + 1] - bg[1]) + abs(d[k + 2] - bg[2]) > 80) {
+                              if (lo < 0) lo = x
+                              hi = x
+                          }
                       }
                       if (lo >= 0) for (x in lo..hi) { m[y * N + x] = true; n++ }
                   }
@@ -227,28 +262,42 @@ jobs:
                   val ps = Array(64) { prep(px, s, it / 8, it % 8) }
                   val cn = Array(2) { FloatArray(3) }
                   val k = IntArray(2)
-                  for (i in 0 until 64) if (st[i] == ' ') { for (ch in 0..2) cn[ps[i].p][ch] += ps[i].bg[ch]; k[ps[i].p]++ }
-                  for (p in 0..1) for (ch in 0..2) { val row = cn[p]; row[ch] = row[ch] / k[p].toFloat() }
+                  for (i in 0 until 64) if (st[i] == ' ') {
+                      val p = ps[i].p
+                      for (ch in 0..2) cn[p][ch] += ps[i].bg[ch]
+                      k[p]++
+                  }
+                  for (p in 0..1) {
+                      val denom = max(1, k[p]).toFloat()
+                      for (ch in 0..2) cn[p][ch] = cn[p][ch] / denom
+                  }
                   val acc = HashMap<String, FloatArray>()
                   val cnt = HashMap<String, Int>()
                   for (i in 0 until 64) if (st[i] != ' ') {
-                      val key = "" + st[i] + ps[i].p
+                      val key = "${st[i]}${ps[i].p}"
                       val o = rend(ps[i], cn[ps[i].p])
                       val a = acc.getOrPut(key) { FloatArray(o.size) }
                       for (j in o.indices) a[j] += o[j]
                       cnt[key] = (cnt[key] ?: 0) + 1
                   }
                   val t = HashMap<String, FloatArray>()
-                  for ((key, a) in acc) { val n = cnt[key]!!; t[key] = FloatArray(a.size) { a[it] / n } }
+                  for ((key, a) in acc) {
+                      val n = max(1, cnt[key] ?: 1)
+                      t[key] = FloatArray(a.size) { a[it] / n }
+                  }
                   for (sy in SYM) for (p in 0..1) {
-                      val key = "" + sy + p
+                      val key = "$sy$p"
                       if (t[key] == null) {
-                          val o = t["" + sy + (1 - p)]!!
-                          val z = cn[1 - p]
-                          t[key] = FloatArray(o.size) { j ->
-                              val i = j / 3
-                              val fg = abs(o[i * 3] - z[0]) + abs(o[i * 3 + 1] - z[1]) + abs(o[i * 3 + 2] - z[2]) > 20
-                              if (fg) o[j] else cn[p][j % 3]
+                          val o = t["$sy${1 - p}"]
+                          if (o != null) {
+                              val z = cn[1 - p]
+                              t[key] = FloatArray(o.size) { j ->
+                                  val i = j / 3
+                                  val fg = abs(o[i * 3] - z[0]) + abs(o[i * 3 + 1] - z[1]) + abs(o[i * 3 + 2] - z[2]) > 20
+                                  if (fg) o[j] else cn[p][j % 3]
+                              }
+                          } else {
+                              t[key] = FloatArray(N * N * 3) { j -> cn[p][j % 3] }
                           }
                       }
                   }
@@ -258,13 +307,16 @@ jobs:
 
               fun recog(px: IntArray, s: Int, t: HashMap<String, FloatArray>): CharArray {
                   val out = CharArray(64) { ' ' }
+                  val cn0 = t["cn0"] ?: return out
+                  val cn1 = t["cn1"] ?: return out
                   for (i in 0 until 64) {
                       val P = prep(px, s, i / 8, i % 8)
                       if (P.f < .08f) continue
-                      val o = rend(P, t["cn" + P.p]!!)
+                      val cn = if (P.p == 0) cn0 else cn1
+                      val o = rend(P, cn)
                       var b = ' '; var mn = Float.MAX_VALUE
                       for (sy in SYM) {
-                          val tt = t["" + sy + P.p]!!
+                          val tt = t["$sy${P.p}"] ?: continue
                           var e = 0f
                           for (j in o.indices) { val z = o[j] - tt[j]; e += z * z }
                           if (e < mn) { mn = e; b = sy }
@@ -280,7 +332,9 @@ jobs:
               fun turnOf(p: CharArray?, c: CharArray): Boolean? {
                   if (p == null) return null
                   var w = false; var b = false
-                  for (i in 0 until 64) if (c[i] != ' ' && c[i] != p[i]) { if (c[i].isUpperCase()) w = true else b = true }
+                  for (i in 0 until 64) if (c[i] != ' ' && c[i] != p[i]) {
+                      if (c[i].isUpperCase()) w = true else b = true
+                  }
                   return if (w && !b) false else if (b && !w) true else null
               }
 
@@ -289,7 +343,10 @@ jobs:
                   val sb = StringBuilder()
                   for (r in 0..7) {
                       var n = 0
-                      for (c in 0..7) { val ch = a[r * 8 + c]; if (ch == ' ') n++ else { if (n > 0) sb.append(n); n = 0; sb.append(ch) } }
+                      for (c in 0..7) {
+                          val ch = a[r * 8 + c]
+                          if (ch == ' ') n++ else { if (n > 0) sb.append(n); n = 0; sb.append(ch) }
+                      }
                       if (n > 0) sb.append(n)
                       if (r < 7) sb.append('/')
                   }
@@ -305,7 +362,6 @@ jobs:
               }
           }
           KTEOF
-          mkdir -p app/src/main/java/com/example/chessscan
           cat > app/src/main/java/com/example/chessscan/CapService.kt <<'KTEOF'
           package com.example.chessscan
 
@@ -323,7 +379,7 @@ jobs:
           import android.view.*
           import android.widget.*
           import java.io.*
-          import java.util.concurrent.atomic.AtomicInteger
+          import java.util.concurrent.atomic.AtomicLong
           import kotlin.concurrent.thread
           import kotlin.math.*
 
@@ -336,14 +392,27 @@ jobs:
 
           fun pix(im: Image, x0: Int, y0: Int, w: Int, h: Int): IntArray {
               val pl = im.planes[0]
-              val b = pl.buffer
+              val b = pl.buffer.duplicate()
               val rs = pl.rowStride
-              val o = IntArray(w * h)
-              val row = ByteArray(w * 4)
-              for (y in 0 until h) {
-                  b.position((y0 + y) * rs + x0 * 4)
-                  b.get(row)
-                  for (x in 0 until w) o[y * w + x] = ((row[x * 4].toInt() and 255) shl 16) or ((row[x * 4 + 1].toInt() and 255) shl 8) or (row[x * 4 + 2].toInt() and 255)
+              val ps = pl.pixelStride
+              val safeX0 = max(0, min(x0, im.width - 1))
+              val safeY0 = max(0, min(y0, im.height - 1))
+              val safeW = max(1, min(w, im.width - safeX0))
+              val safeH = max(1, min(h, im.height - safeY0))
+              val o = IntArray(safeW * safeH)
+              for (y in 0 until safeH) {
+                  val rowStart = (safeY0 + y) * rs + safeX0 * ps
+                  if (rowStart < 0 || rowStart + safeW * ps > b.capacity()) continue
+                  b.position(rowStart)
+                  for (x in 0 until safeW) {
+                      val p = rowStart + x * ps
+                      if (p + 2 < b.capacity()) {
+                          val r = b.get(p).toInt() and 255
+                          val g = b.get(p + 1).toInt() and 255
+                          val bl = b.get(p + 2).toInt() and 255
+                          o[y * safeW + x] = (r shl 16) or (g shl 8) or bl
+                      }
+                  }
               }
               return o
           }
@@ -378,9 +447,9 @@ jobs:
               private val pr = ProcessBuilder(path).redirectErrorStream(true).start()
               private val w = pr.outputStream.bufferedWriter()
               init {
-                  thread(isDaemon = true) { try { pr.inputStream.bufferedReader().forEachLine(cb) } catch (e: Exception) {} }
+                  thread(isDaemon = true) { try { pr.inputStream.bufferedReader().forEachLine(cb) } catch (_: Exception) {} }
               }
-              @Synchronized fun send(s: String) { try { w.write(s + "\n"); w.flush() } catch (e: Exception) {} }
+              @Synchronized fun send(s: String) { try { w.write(s + "\n"); w.flush() } catch (_: Exception) {} }
               fun close() { send("quit"); pr.destroy() }
           }
 
@@ -402,15 +471,20 @@ jobs:
               @Volatile private var box: IntArray? = null
               @Volatile private var tpl: HashMap<String, FloatArray>? = null
               @Volatile private var cache: IntArray? = null
+              private val cacheLock = Any()
               @Volatile private var best = ""
               @Volatile private var sc = ""
               @Volatile private var sw = true
               @Volatile private var white = true
+              private val reqSeq = AtomicLong(0)
+              @Volatile private var activeReqId = 0L
               private var cmp = ""
               private var cur: CharArray? = null
-              private val pending = AtomicInteger()
               private val views = ArrayList<View>()
-              private val OFF = arrayOf(floatArrayOf(.15f, .15f), floatArrayOf(.85f, .15f), floatArrayOf(.15f, .85f), floatArrayOf(.85f, .85f), floatArrayOf(.5f, .1f), floatArrayOf(.5f, .9f), floatArrayOf(.1f, .5f), floatArrayOf(.9f, .5f))
+              private val OFF = arrayOf(
+                  floatArrayOf(.15f, .15f), floatArrayOf(.85f, .15f), floatArrayOf(.15f, .85f), floatArrayOf(.85f, .85f),
+                  floatArrayOf(.5f, .1f), floatArrayOf(.5f, .9f), floatArrayOf(.1f, .5f), floatArrayOf(.9f, .5f)
+              )
 
               override fun onBind(i: Intent?): IBinder? = null
 
@@ -418,28 +492,52 @@ jobs:
               private fun flip() = sp.getBoolean("flip", false)
               private fun lp(w: Int, h: Int, f: Int): WindowManager.LayoutParams {
                   val l = WindowManager.LayoutParams(w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, f, PixelFormat.TRANSLUCENT)
-                  l.layoutInDisplayCutoutMode = 1
+                  l.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                   return l
               }
               private fun add(v: View, l: WindowManager.LayoutParams) { wm.addView(v, l); views.add(v) }
 
               override fun onStartCommand(i: Intent?, fl: Int, id: Int): Int {
                   if (i == null || proj != null) return START_NOT_STICKY
-                  getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("c", "ChessScan", NotificationManager.IMPORTANCE_LOW))
-                  startForeground(1, Notification.Builder(this, "c").setContentTitle("ChessScan đang chạy").setSmallIcon(android.R.drawable.ic_menu_view).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel("c", "ChessScan", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  startForeground(
+                      1,
+                      Notification.Builder(this, "c")
+                          .setContentTitle("ChessScan đang chạy")
+                          .setSmallIcon(android.R.drawable.ic_menu_view)
+                          .build(),
+                      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                  )
                   sp = getSharedPreferences("p", MODE_PRIVATE)
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
                   val bd = wm.maximumWindowMetrics.bounds
                   W = bd.width(); H = bd.height()
-                  val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), i.getParcelableExtra<Intent>("d")!!)
+                  val dataIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      i.getParcelableExtra("d", Intent::class.java)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      i.getParcelableExtra("d")
+                  }
+                  if (dataIntent == null) { stopSelf(); return START_NOT_STICKY }
+                  val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), dataIntent)
                   proj = pr
                   pr.registerCallback(object : MediaProjection.Callback() { override fun onStop() { ui.post { stopSelf() } } }, ui)
                   reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2)
                   vd = pr.createVirtualDisplay("cs", W, H, resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, null)
-                  runCatching { sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let { if (it.size == 3 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray() } }
-                  runCatching { ObjectInputStream(FileInputStream(File(filesDir, "tpl.bin"))).use { tpl = it.readObject() as HashMap<String, FloatArray> } }
-                  arrow = ArrowView(this)
-                  arrow.box = box
+                  runCatching {
+                      sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let {
+                          if (it.size == 3 && it[2] > 0 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray()
+                      }
+                  }
+                  runCatching {
+                      ObjectInputStream(FileInputStream(File(filesDir, "tpl.bin"))).use {
+                          @Suppress("UNCHECKED_CAST")
+                          tpl = it.readObject() as HashMap<String, FloatArray>
+                      }
+                  }
+                  arrow = ArrowView(this).apply { box = this@CapService.box }
                   add(arrow, lp(-1, -1, NF or NT or LS or NL))
                   panel()
                   try {
@@ -456,27 +554,30 @@ jobs:
               }
 
               private fun panel() {
-                  val v = LinearLayout(this)
-                  v.orientation = LinearLayout.VERTICAL
-                  v.setBackgroundColor(0xDD000000.toInt())
-                  v.setPadding(20, 12, 20, 12)
-                  status = TextView(this)
-                  status.setTextColor(Color.WHITE)
-                  status.textSize = 14f
-                  status.text = if (box == null) "Bấm “Vùng” rồi chạm 2 góc bàn cờ" else "Bấm “Học” khi bàn cờ ở thế ban đầu (nếu chưa học)"
+                  val v = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(0xDD000000.toInt())
+                      setPadding(20, 12, 20, 12)
+                  }
+                  status = TextView(this).apply {
+                      setTextColor(Color.WHITE)
+                      textSize = 14f
+                      text = if (box == null) "Bấm “Vùng” rồi chạm 2 góc bàn cờ" else "Bấm “Học” khi bàn cờ ở thế ban đầu (nếu chưa học)"
+                  }
                   val row = LinearLayout(this)
-                  fun btn(t: String, f: () -> Unit) { val b = Button(this); b.text = t; b.textSize = 12f; b.setOnClickListener { f() }; row.addView(b) }
+                  fun btn(t: String, f: () -> Unit) {
+                      row.addView(Button(this).apply { text = t; textSize = 12f; setOnClickListener { f() } })
+                  }
                   btn("Vùng") { pickBox() }
                   btn("Học") { learn() }
                   btn("Lượt") { white = !white; cur?.let { go(Rec.fen(it, flip(), white)) } }
                   btn("Dừng") { stopSelf() }
-                  v.addView(status)
-                  v.addView(row)
-                  val l = lp(-2, -2, NF)
-                  l.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                  l.y = 120
-                  var dy = 0f
-                  var y0 = 0
+                  v.addView(status); v.addView(row)
+                  val l = lp(-2, -2, NF).apply {
+                      gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                      y = 120
+                  }
+                  var dy = 0f; var y0 = 0
                   status.setOnTouchListener { _, e ->
                       if (e.action == MotionEvent.ACTION_DOWN) { dy = e.rawY; y0 = l.y }
                       else if (e.action == MotionEvent.ACTION_MOVE) { l.y = y0 - (e.rawY - dy).toInt(); wm.updateViewLayout(v, l) }
@@ -492,13 +593,27 @@ jobs:
 
               private fun region(b: IntArray): IntArray? {
                   val im = reader.acquireLatestImage()
-                  if (im != null) { try { cache = pix(im, b[0], b[1], b[2], b[2]) } finally { im.close() } }
-                  return cache
+                  if (im != null) {
+                      try {
+                          val snap = pix(im, b[0], b[1], b[2], b[2])
+                          synchronized(cacheLock) { cache = snap }
+                      } finally { im.close() }
+                  }
+                  return synchronized(cacheLock) { cache?.copyOf() }
               }
 
-              private fun sig(px: IntArray, s: Int) = IntArray(1024) { gray(px[((it / 32) * s / 32 + s / 64) * s + (it % 32) * s / 32 + s / 64]) }
+              private fun sig(px: IntArray, s: Int) = IntArray(1024) {
+                  val y = min(s - 1, (it / 32) * s / 32 + s / 64)
+                  val x = min(s - 1, (it % 32) * s / 32 + s / 64)
+                  val idx = y * s + x
+                  if (idx in px.indices) gray(px[idx]) else 0
+              }
 
-              private fun cells(a: IntArray, b: IntArray): Int { var n = 0; for (i in a.indices) if (abs(a[i] - b[i]) > 40) n++; return n }
+              private fun cells(a: IntArray, b: IntArray): Int {
+                  var n = 0
+                  for (i in a.indices) if (abs(a[i] - b[i]) > 40) n++
+                  return n
+              }
 
               private fun smp(g: IntArray, x: Float, y: Float): Int {
                   val xi = x.roundToInt(); val yi = y.roundToInt()
@@ -518,16 +633,18 @@ jobs:
 
               private fun refine(g: IntArray, a: FloatArray, b: FloatArray): IntArray {
                   val x0 = min(a[0], b[0]); val y0 = min(a[1], b[1])
-                  val s0 = (abs(a[0] - b[0]) + abs(a[1] - b[1])) / 2
+                  val s0 = max(64f, (abs(a[0] - b[0]) + abs(a[1] - b[1])) / 2)
                   val st = s0 / 80
                   var bx = x0; var by = y0; var bs = s0; var bv = Long.MIN_VALUE
-                  for (i in -7..7) for (j in -7..7) for (k in -12..12) {
+                  for (i in -5..5) for (j in -5..5) for (k in -8..8) {
                       val x = x0 + i * st; val y = y0 + j * st; val s = s0 + k * st
                       val v = score(g, x, y, s)
                       if (v > bv) { bv = v; bx = x; by = y; bs = s }
                   }
-                  val x = max(0, bx.roundToInt()); val y = max(0, by.roundToInt())
-                  return intArrayOf(x, y, min(bs.roundToInt(), min(W - x, H - y)))
+                  val x = max(0, min(bx.roundToInt(), W - 1))
+                  val y = max(0, min(by.roundToInt(), H - 1))
+                  val size = max(64, min(bs.roundToInt(), min(W - x, H - y)))
+                  return intArrayOf(x, y, size)
               }
 
               private fun pickBox() {
@@ -540,10 +657,11 @@ jobs:
                       val g = IntArray(W * H) { gray(px[it]) }
                       ui.post {
                           val pts = ArrayList<FloatArray>()
-                          val t = TextView(this)
-                          t.text = "Chạm góc TRÊN-TRÁI rồi góc DƯỚI-PHẢI của bàn cờ"
-                          t.setTextColor(Color.WHITE); t.setBackgroundColor(0x55000000); t.textSize = 18f
-                          t.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; t.setPadding(30, 220, 30, 0)
+                          val t = TextView(this).apply {
+                              text = "Chạm góc TRÊN-TRÁI rồi góc DƯỚI-PHẢI của bàn cờ"
+                              setTextColor(Color.WHITE); setBackgroundColor(0x55000000); textSize = 18f
+                              gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; setPadding(30, 220, 30, 0)
+                          }
                           t.setOnTouchListener { _, e ->
                               if (e.action == MotionEvent.ACTION_DOWN) {
                                   pts.add(floatArrayOf(e.rawX, e.rawY))
@@ -551,7 +669,8 @@ jobs:
                                       wm.removeView(t); views.remove(t)
                                       thread {
                                           val b = refine(g, pts[0], pts[1])
-                                          box = b; cache = null
+                                          box = b
+                                          synchronized(cacheLock) { cache = null }
                                           sp.edit().putString("box", b.joinToString(",")).apply()
                                           ui.post { arrow.box = b }
                                           say("Đã chọn vùng. Bấm Học khi bàn cờ đang ở thế ban đầu.")
@@ -576,16 +695,18 @@ jobs:
                       im.close()
                       val t = Rec.learn(px, b[2], flip())
                       tpl = t
-                      try { ObjectOutputStream(FileOutputStream(File(filesDir, "tpl.bin"))).use { it.writeObject(t) } } catch (e: Exception) {}
-                      cache = null; cur = null; best = ""
+                      runCatching { ObjectOutputStream(FileOutputStream(File(filesDir, "tpl.bin"))).use { it.writeObject(t) } }
+                      synchronized(cacheLock) { cache = null }
+                      cur = null; best = ""
                       say("Đã học bộ quân. Đang quét...")
                       paused = false
                   }
               }
 
               private fun go(fen: String) {
+                  val id = reqSeq.incrementAndGet()
+                  activeReqId = id
                   sc = ""; sw = white; best = ""
-                  pending.incrementAndGet()
                   eng?.send("stop")
                   eng?.send("position fen $fen")
                   eng?.send("go movetime ${sp.getInt("msp", 8) * 100 + 200}")
@@ -595,9 +716,10 @@ jobs:
                   if (l.startsWith("info") && l.contains(" score ")) {
                       Regex("score (cp|mate) (-?\\d+)").find(l)?.let { sc = it.groupValues[1] + " " + it.groupValues[2] }
                   } else if (l.startsWith("bestmove")) {
-                      if (pending.decrementAndGet() > 0) return
                       val m = l.split(" ").getOrNull(1) ?: return
                       if (!Regex("^[a-h][1-8][a-h][1-8]").containsMatchIn(m)) return
+                      val reqId = activeReqId
+                      if (reqId != reqSeq.get()) return
                       best = m
                       showMove(m)
                   }
@@ -610,7 +732,7 @@ jobs:
                   val v = p.getOrNull(1)?.toIntOrNull() ?: 0
                   val x = if (sw) v else -v
                   val e = if (sc.isEmpty()) "" else if (p[0] == "mate") (if (x > 0) "M$x" else "-M${-x}") else String.format("%+.2f", x / 100f)
-                  val msg = "Nước tốt nhất: " + m.substring(0, 2) + "→" + m.substring(2, 4) + "  " + e + "\n" + cmp
+                  val msg = "Nước tốt nhất: ${m.substring(0, 2)}→${m.substring(2, 4)}  $e\n$cmp"
                   ui.post {
                       arrow.mv = if (sp.getBoolean("arrow", true)) intArrayOf(f, d) else null
                       arrow.invalidate()
@@ -640,7 +762,7 @@ jobs:
                           if (cells(ps, s1) < 3) break
                           ps = s1
                       }
-                      val px = cache ?: continue
+                      val px = synchronized(cacheLock) { cache?.copyOf() } ?: continue
                       last = sig(px, b[2])
                       val a = Rec.recog(px, b[2], t)
                       if (!Rec.valid(a)) { say("Không đọc được bàn cờ. Thử chọn lại Vùng hoặc Học lại."); continue }
@@ -662,7 +784,7 @@ jobs:
 
               override fun onDestroy() {
                   alive = false
-                  try { views.forEach { wm.removeView(it) } } catch (e: Exception) {}
+                  try { views.forEach { wm.removeView(it) } } catch (_: Exception) {}
                   eng?.close()
                   vd?.release()
                   proj?.stop()
@@ -676,9 +798,11 @@ jobs:
         run: |
           mkdir -p /tmp/sf app/src/main/jniLibs/arm64-v8a
           gh release download --repo official-stockfish/Stockfish --pattern 'stockfish-android-arm64*' --dir /tmp/sf
+          ls -la /tmp/sf
           cd /tmp/sf
           for f in *.tar.gz; do tar -xzf "$f"; done
-          B=$(find /tmp/sf -type f -name 'stockfish*' -size +5M ! -name '*.tar*' | head -1)
+          find /tmp/sf -maxdepth 4 -type f
+          B=$(find /tmp/sf -type f -name 'stockfish*' -size +5M ! -name '*.tar*' ! -name '*.nnue' | head -1)
           echo "Stockfish binary: $B"
           test -n "$B"
           cd "$GITHUB_WORKSPACE"
@@ -691,7 +815,9 @@ jobs:
           name: ChessScan-APK
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "ChessScan v${{ github.run_number }}" --notes "Tải app-debug.apk rồi cài"
+          TAG="${GITHUB_REF_NAME:-v${GITHUB_RUN_NUMBER}}"
+          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "ChessScan $TAG" --notes "Tải app-debug.apk rồi cài"
