@@ -3,8 +3,6 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
-  tags:
-    - 'v*'
 permissions:
   contents: write
 jobs:
@@ -12,7 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -97,8 +94,10 @@ jobs:
 
           import android.app.Activity
           import android.content.Intent
+          import android.media.projection.MediaProjectionConfig
           import android.media.projection.MediaProjectionManager
           import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
           import android.widget.*
@@ -106,84 +105,42 @@ jobs:
           class MainActivity : Activity() {
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
-                  val sp = getSharedPreferences("p", MODE_PRIVATE)
-                  val col = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(48, 96, 48, 48)
-                  }
-                  val sv = ScrollView(this).apply { addView(col) }
+                  val col = LinearLayout(this)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.setPadding(56, 120, 56, 56)
+                  val sv = ScrollView(this)
+                  sv.addView(col)
                   setContentView(sv)
-
                   fun text(t: String, sz: Float) {
-                      col.addView(TextView(this).apply {
-                          text = t
-                          textSize = sz
-                          setPadding(0, 24, 0, 8)
-                      })
+                      val v = TextView(this); v.text = t; v.textSize = sz; v.setPadding(0, 24, 0, 16); col.addView(v)
                   }
-                  fun seek(name: String, key: String, max: Int, def: Int, fmt: (Int) -> String) {
-                      val l = TextView(this).apply { textSize = 16f; setPadding(0, 28, 0, 6) }
-                      val s = SeekBar(this).apply { this.max = max; progress = sp.getInt(key, def) }
-                      l.text = "$name: ${fmt(s.progress)}"
-                      s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar, p: Int, u: Boolean) {
-                              l.text = "$name: ${fmt(p)}"
-                              sp.edit().putInt(key, p).apply()
-                          }
-                          override fun onStartTrackingTouch(sb: SeekBar) {}
-                          override fun onStopTrackingTouch(sb: SeekBar) {}
-                      })
-                      col.addView(l); col.addView(s)
-                  }
-                  fun sw(name: String, key: String, def: Boolean) {
-                      col.addView(Switch(this).apply {
-                          text = name
-                          textSize = 16f
-                          isChecked = sp.getBoolean(key, def)
-                          setPadding(0, 24, 0, 24)
-                          setOnCheckedChangeListener { _, c -> sp.edit().putBoolean(key, c).apply() }
-                      })
-                  }
-
-                  text("ChessScan", 28f)
-                  text("Quét bàn cờ trên màn hình theo thời gian thực, Stockfish chỉ nước đi tốt nhất.", 15f)
-                  seek("Độ mạnh Stockfish (Skill)", "skill", 20, 20) { "$it" }
-                  seek("Thời gian nghĩ mỗi nước", "msp", 40, 8) { "${200 + it * 100} ms" }
-                  sw("Bàn cờ đang lật (Đen ở dưới)", "flip", false)
-                  sw("Vẽ mũi tên lên bàn cờ", "arrow", true)
-
-                  val go = Button(this).apply {
-                      text = "Bắt đầu quét"
-                      setOnClickListener {
-                          if (!Settings.canDrawOverlays(this@MainActivity)) {
-                              Toast.makeText(this@MainActivity, "Bật “Hiển thị trên ứng dụng khác” rồi bấm lại", Toast.LENGTH_LONG).show()
-                              startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                          } else {
-                              @Suppress("DEPRECATION")
-                              startActivityForResult(
-                                  getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),
-                                  1
-                              )
-                          }
+                  text("ChessScan", 30f)
+                  text("Quét bàn cờ trên màn hình theo thời gian thực, Stockfish chỉ nước đi tốt nhất ngay trên bàn cờ của stream.", 15f)
+                  val go = Button(this)
+                  go.text = "Bắt đầu"
+                  go.textSize = 18f
+                  go.setOnClickListener {
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "Bật “Hiển thị trên ứng dụng khác” rồi bấm Bắt đầu lại", Toast.LENGTH_LONG).show()
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      } else {
+                          val m = getSystemService(MediaProjectionManager::class.java)
+                          startActivityForResult(if (Build.VERSION.SDK_INT >= 34) m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()) else m.createScreenCaptureIntent(), 1)
                       }
                   }
                   col.addView(go)
-                  text("Cách dùng: mở stream (giữ nguyên hướng màn hình), bấm Vùng rồi chạm 2 góc bàn cờ, bấm Học khi bàn cờ đang ở thế ban đầu. Skill áp dụng ở lần Bắt đầu sau.", 14f)
+                  text("1. Bấm Bắt đầu, cho phép hiển thị trên ứng dụng khác và ghi toàn bộ màn hình.\n2. Mở stream. Bảng điều khiển nhỏ hiện ra, kéo dòng chữ trên cùng để dời.\n3. Bấm Vùng, kéo 4 góc cho khung xanh khớp bàn cờ, bấm OK.\n4. App tự học bộ quân khi bàn cờ ở thế ban đầu (ván mới), rồi tự quét liên tục.\n5. Bấm Ẩn để thu bảng thành ô tròn, chạm ô tròn để mở lại. Mũi tên và Stockfish vẫn chạy khi ẩn.", 14f)
               }
 
-              @Deprecated("Deprecated in Java")
               override fun onActivityResult(rq: Int, rc: Int, d: Intent?) {
                   if (rq == 1 && rc == RESULT_OK && d != null) {
-                      startForegroundService(
-                          Intent(this, CapService::class.java)
-                              .putExtra("rc", rc)
-                              .putExtra("d", d)
-                      )
+                      startForegroundService(Intent(this, CapService::class.java).putExtra("rc", rc).putExtra("d", d))
                       moveTaskToBack(true)
                   }
               }
           }
           KTEOF
+          mkdir -p app/src/main/java/com/example/chessscan
           cat > app/src/main/java/com/example/chessscan/Rec.kt <<'KTEOF'
           package com.example.chessscan
 
@@ -204,24 +161,17 @@ jobs:
               }
 
               fun prep(px: IntArray, s: Int, r: Int, c: Int): Prep {
-                  val safeS = max(8, s)
-                  val q = safeS / 8f
+                  val q = s / 8f
                   val d = FloatArray(N * N * 3)
                   for (ty in 0 until N) for (tx in 0 until N) {
-                      val xa = min(safeS - 1, (c * q + tx * q / N).toInt())
-                      val xb = max(xa + 1, min(safeS, (c * q + (tx + 1) * q / N).toInt()))
-                      val ya = min(safeS - 1, (r * q + ty * q / N).toInt())
-                      val yb = max(ya + 1, min(safeS, (r * q + (ty + 1) * q / N).toInt()))
+                      val xa = (c * q + tx * q / N).toInt()
+                      val xb = max(xa + 1, (c * q + (tx + 1) * q / N).toInt())
+                      val ya = (r * q + ty * q / N).toInt()
+                      val yb = max(ya + 1, (r * q + (ty + 1) * q / N).toInt())
                       var sr = 0f; var sg = 0f; var sb = 0f; var cnt = 0
-                      for (y in ya until yb) for (x in xa until xb) {
-                          val idx = y * safeS + x
-                          if (idx in px.indices) {
-                              val v = px[idx]
-                              sr += (v shr 16) and 255
-                              sg += (v shr 8) and 255
-                              sb += v and 255
-                              cnt++
-                          }
+                      for (y in ya until min(yb, s)) for (x in xa until min(xb, s)) {
+                          val v = px[y * s + x]
+                          sr += (v shr 16) and 255; sg += (v shr 8) and 255; sb += v and 255; cnt++
                       }
                       if (cnt == 0) cnt = 1
                       val k = (ty * N + tx) * 3
@@ -241,10 +191,7 @@ jobs:
                       var lo = -1; var hi = -1
                       for (x in 0 until N) {
                           val k = (y * N + x) * 3
-                          if (abs(d[k] - bg[0]) + abs(d[k + 1] - bg[1]) + abs(d[k + 2] - bg[2]) > 80) {
-                              if (lo < 0) lo = x
-                              hi = x
-                          }
+                          if (abs(d[k] - bg[0]) + abs(d[k + 1] - bg[1]) + abs(d[k + 2] - bg[2]) > 80) { if (lo < 0) lo = x; hi = x }
                       }
                       if (lo >= 0) for (x in lo..hi) { m[y * N + x] = true; n++ }
                   }
@@ -257,47 +204,57 @@ jobs:
                   return o
               }
 
-              fun learn(px: IntArray, s: Int, flip: Boolean): HashMap<String, FloatArray> {
+              fun lum(P: Prep): Float {
+                  var s = 0f
+                  var n = 0
+                  for (i in 0 until N * N) if (P.m[i]) { s += P.d[i * 3] * .3f + P.d[i * 3 + 1] * .6f + P.d[i * 3 + 2] * .1f; n++ }
+                  return if (n == 0) 0f else s / n
+              }
+
+              // 0: không phải thế ban đầu, 1: Trắng ở dưới, 2: Đen ở dưới
+              fun startLike(ps: Array<Prep>): Int {
+                  for (i in 0 until 64) {
+                      val full = i < 16 || i >= 48
+                      if (full != (ps[i].f >= .08f)) return 0
+                  }
+                  val l = FloatArray(64) { lum(ps[it]) }
+                  val top = (0 until 16).map { l[it] }
+                  val bot = (48 until 64).map { l[it] }
+                  val mt = top.average().toFloat()
+                  val mb = bot.average().toFloat()
+                  if (abs(mt - mb) < 40f) return 0
+                  val mid = (mt + mb) / 2
+                  val bad = if (mt < mb) top.any { it > mid } || bot.any { it < mid } else top.any { it < mid } || bot.any { it > mid }
+                  if (bad) return 0
+                  return if (mb > mt) 1 else 2
+              }
+
+              fun learn(ps: Array<Prep>, flip: Boolean): HashMap<String, FloatArray> {
                   val st = start(flip)
-                  val ps = Array(64) { prep(px, s, it / 8, it % 8) }
                   val cn = Array(2) { FloatArray(3) }
                   val k = IntArray(2)
-                  for (i in 0 until 64) if (st[i] == ' ') {
-                      val p = ps[i].p
-                      for (ch in 0..2) cn[p][ch] += ps[i].bg[ch]
-                      k[p]++
-                  }
-                  for (p in 0..1) {
-                      val denom = max(1, k[p]).toFloat()
-                      for (ch in 0..2) cn[p][ch] = cn[p][ch] / denom
-                  }
+                  for (i in 0 until 64) if (st[i] == ' ') { for (ch in 0..2) cn[ps[i].p][ch] += ps[i].bg[ch]; k[ps[i].p]++ }
+                  for (p in 0..1) for (ch in 0..2) { val row = cn[p]; row[ch] = row[ch] / k[p].toFloat() }
                   val acc = HashMap<String, FloatArray>()
                   val cnt = HashMap<String, Int>()
                   for (i in 0 until 64) if (st[i] != ' ') {
-                      val key = "${st[i]}${ps[i].p}"
+                      val key = "" + st[i] + ps[i].p
                       val o = rend(ps[i], cn[ps[i].p])
                       val a = acc.getOrPut(key) { FloatArray(o.size) }
                       for (j in o.indices) a[j] += o[j]
                       cnt[key] = (cnt[key] ?: 0) + 1
                   }
                   val t = HashMap<String, FloatArray>()
-                  for ((key, a) in acc) {
-                      val n = max(1, cnt[key] ?: 1)
-                      t[key] = FloatArray(a.size) { a[it] / n }
-                  }
+                  for ((key, a) in acc) { val n = cnt[key]!!; t[key] = FloatArray(a.size) { a[it] / n } }
                   for (sy in SYM) for (p in 0..1) {
-                      val key = "$sy$p"
+                      val key = "" + sy + p
                       if (t[key] == null) {
-                          val o = t["$sy${1 - p}"]
-                          if (o != null) {
-                              val z = cn[1 - p]
-                              t[key] = FloatArray(o.size) { j ->
-                                  val i = j / 3
-                                  val fg = abs(o[i * 3] - z[0]) + abs(o[i * 3 + 1] - z[1]) + abs(o[i * 3 + 2] - z[2]) > 20
-                                  if (fg) o[j] else cn[p][j % 3]
-                              }
-                          } else {
-                              t[key] = FloatArray(N * N * 3) { j -> cn[p][j % 3] }
+                          val o = t["" + sy + (1 - p)]!!
+                          val z = cn[1 - p]
+                          t[key] = FloatArray(o.size) { j ->
+                              val i = j / 3
+                              val fg = abs(o[i * 3] - z[0]) + abs(o[i * 3 + 1] - z[1]) + abs(o[i * 3 + 2] - z[2]) > 20
+                              if (fg) o[j] else cn[p][j % 3]
                           }
                       }
                   }
@@ -305,18 +262,15 @@ jobs:
                   return t
               }
 
-              fun recog(px: IntArray, s: Int, t: HashMap<String, FloatArray>): CharArray {
+              fun recog(ps: Array<Prep>, t: HashMap<String, FloatArray>): CharArray {
                   val out = CharArray(64) { ' ' }
-                  val cn0 = t["cn0"] ?: return out
-                  val cn1 = t["cn1"] ?: return out
                   for (i in 0 until 64) {
-                      val P = prep(px, s, i / 8, i % 8)
+                      val P = ps[i]
                       if (P.f < .08f) continue
-                      val cn = if (P.p == 0) cn0 else cn1
-                      val o = rend(P, cn)
+                      val o = rend(P, t["cn" + P.p]!!)
                       var b = ' '; var mn = Float.MAX_VALUE
                       for (sy in SYM) {
-                          val tt = t["$sy${P.p}"] ?: continue
+                          val tt = t["" + sy + P.p]!!
                           var e = 0f
                           for (j in o.indices) { val z = o[j] - tt[j]; e += z * z }
                           if (e < mn) { mn = e; b = sy }
@@ -329,12 +283,32 @@ jobs:
               fun valid(a: CharArray) = a.count { it == 'K' } == 1 && a.count { it == 'k' } == 1 &&
                   (0..7).all { a[it] != 'P' && a[it] != 'p' && a[56 + it] != 'P' && a[56 + it] != 'p' }
 
+              // nước đi hợp lý: 2-4 ô đổi, 1-2 ô có quân mới đến (cùng màu), ít nhất 1 ô trống đi
+              fun plausible(p: CharArray, a: CharArray): Boolean {
+                  var n = 0; var arr = 0; var dep = 0; var w = 0; var b = 0
+                  for (i in 0 until 64) if (p[i] != a[i]) {
+                      n++
+                      if (a[i] == ' ') dep++ else { arr++; if (a[i].isUpperCase()) w++ else b++ }
+                  }
+                  return n in 2..4 && arr in 1..2 && dep >= 1 && (w == 0 || b == 0)
+              }
+
+              // > 0: quân Trắng nằm thấp hơn quân Đen trên màn hình (Trắng ở dưới)
+              fun wbScore(a: CharArray): Float? {
+                  var sw = 0f; var nw = 0; var sb = 0f; var nb = 0
+                  for (i in 0 until 64) {
+                      val c = a[i]
+                      if (c == ' ') continue
+                      if (c.isUpperCase()) { sw += i / 8; nw++ } else { sb += i / 8; nb++ }
+                  }
+                  if (nw == 0 || nb == 0) return null
+                  return sw / nw - sb / nb
+              }
+
               fun turnOf(p: CharArray?, c: CharArray): Boolean? {
                   if (p == null) return null
                   var w = false; var b = false
-                  for (i in 0 until 64) if (c[i] != ' ' && c[i] != p[i]) {
-                      if (c[i].isUpperCase()) w = true else b = true
-                  }
+                  for (i in 0 until 64) if (c[i] != ' ' && c[i] != p[i]) { if (c[i].isUpperCase()) w = true else b = true }
                   return if (w && !b) false else if (b && !w) true else null
               }
 
@@ -343,10 +317,7 @@ jobs:
                   val sb = StringBuilder()
                   for (r in 0..7) {
                       var n = 0
-                      for (c in 0..7) {
-                          val ch = a[r * 8 + c]
-                          if (ch == ' ') n++ else { if (n > 0) sb.append(n); n = 0; sb.append(ch) }
-                      }
+                      for (c in 0..7) { val ch = a[r * 8 + c]; if (ch == ' ') n++ else { if (n > 0) sb.append(n); n = 0; sb.append(ch) } }
                       if (n > 0) sb.append(n)
                       if (r < 7) sb.append('/')
                   }
@@ -362,6 +333,7 @@ jobs:
               }
           }
           KTEOF
+          mkdir -p app/src/main/java/com/example/chessscan
           cat > app/src/main/java/com/example/chessscan/CapService.kt <<'KTEOF'
           package com.example.chessscan
 
@@ -369,6 +341,7 @@ jobs:
           import android.content.*
           import android.content.pm.ServiceInfo
           import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
           import android.hardware.display.DisplayManager
           import android.hardware.display.VirtualDisplay
           import android.media.Image
@@ -379,7 +352,7 @@ jobs:
           import android.view.*
           import android.widget.*
           import java.io.*
-          import java.util.concurrent.atomic.AtomicLong
+          import java.util.concurrent.atomic.AtomicInteger
           import kotlin.concurrent.thread
           import kotlin.math.*
 
@@ -387,59 +360,148 @@ jobs:
           const val NT = 16
           const val LS = 256
           const val NL = 512
+          val COLS = intArrayOf(0xCCF5A623.toInt(), 0xCC00C853.toInt(), 0xCCFF3B30.toInt(), 0xCC2979FF.toInt(), 0xCCAA00FF.toInt())
 
           fun gray(v: Int) = (((v shr 16) and 255) * 3 + ((v shr 8) and 255) * 6 + (v and 255)) / 10
 
           fun pix(im: Image, x0: Int, y0: Int, w: Int, h: Int): IntArray {
               val pl = im.planes[0]
-              val b = pl.buffer.duplicate()
+              val b = pl.buffer
               val rs = pl.rowStride
-              val ps = pl.pixelStride
-              val safeX0 = max(0, min(x0, im.width - 1))
-              val safeY0 = max(0, min(y0, im.height - 1))
-              val safeW = max(1, min(w, im.width - safeX0))
-              val safeH = max(1, min(h, im.height - safeY0))
-              val o = IntArray(safeW * safeH)
-              for (y in 0 until safeH) {
-                  val rowStart = (safeY0 + y) * rs + safeX0 * ps
-                  if (rowStart < 0 || rowStart + safeW * ps > b.capacity()) continue
-                  b.position(rowStart)
-                  for (x in 0 until safeW) {
-                      val p = rowStart + x * ps
-                      if (p + 2 < b.capacity()) {
-                          val r = b.get(p).toInt() and 255
-                          val g = b.get(p + 1).toInt() and 255
-                          val bl = b.get(p + 2).toInt() and 255
-                          o[y * safeW + x] = (r shl 16) or (g shl 8) or bl
-                      }
-                  }
+              val o = IntArray(w * h)
+              val row = ByteArray(w * 4)
+              for (y in 0 until h) {
+                  b.position((y0 + y) * rs + x0 * 4)
+                  b.get(row)
+                  for (x in 0 until w) o[y * w + x] = (255 shl 24) or ((row[x * 4].toInt() and 255) shl 16) or ((row[x * 4 + 1].toInt() and 255) shl 8) or (row[x * 4 + 2].toInt() and 255)
               }
               return o
+          }
+
+          fun drawArrow(cv: Canvas, p: Paint, ox: Float, oy: Float, q: Float, m: IntArray, col: Int) {
+              val x1 = ox + (m[0] % 8 + .5f) * q
+              val y1 = oy + (m[0] / 8 + .5f) * q
+              val x2 = ox + (m[1] % 8 + .5f) * q
+              val y2 = oy + (m[1] / 8 + .5f) * q
+              val a = atan2(y2 - y1, x2 - x1)
+              val ca = cos(a); val sa = sin(a); val h = q * .45f; val w = q * .26f
+              p.color = col; p.strokeWidth = q * .15f; p.strokeCap = Paint.Cap.ROUND; p.style = Paint.Style.STROKE
+              cv.drawLine(x1, y1, x2 - ca * h * .7f, y2 - sa * h * .7f, p)
+              p.style = Paint.Style.FILL
+              val t = Path()
+              t.moveTo(x2, y2)
+              t.lineTo(x2 - ca * h + sa * w, y2 - sa * h - ca * w)
+              t.lineTo(x2 - ca * h - sa * w, y2 - sa * h + ca * w)
+              t.close()
+              cv.drawPath(t, p)
           }
 
           class ArrowView(c: Context) : View(c) {
               var box: IntArray? = null
               var mv: IntArray? = null
+              var col = COLS[0]
+              var frame = true
               private val p = Paint(Paint.ANTI_ALIAS_FLAG)
               override fun onDraw(cv: Canvas) {
                   val b = box ?: return
+                  if (frame) {
+                      val g = 6f
+                      p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = 0xAA00E676.toInt()
+                      cv.drawRect(b[0] - g, b[1] - g, b[0] + b[2] + g, b[1] + b[2] + g, p)
+                  }
                   val m = mv ?: return
-                  val q = b[2] / 8f
-                  val x1 = b[0] + (m[0] % 8 + .5f) * q
-                  val y1 = b[1] + (m[0] / 8 + .5f) * q
-                  val x2 = b[0] + (m[1] % 8 + .5f) * q
-                  val y2 = b[1] + (m[1] / 8 + .5f) * q
-                  val a = atan2(y2 - y1, x2 - x1)
-                  val ca = cos(a); val sa = sin(a); val h = q * .45f; val w = q * .26f
-                  p.color = 0xCCF5A623.toInt(); p.strokeWidth = q * .15f; p.strokeCap = Paint.Cap.ROUND; p.style = Paint.Style.STROKE
-                  cv.drawLine(x1, y1, x2 - ca * h * .7f, y2 - sa * h * .7f, p)
+                  drawArrow(cv, p, b[0].toFloat(), b[1].toFloat(), b[2] / 8f, m, col)
+              }
+          }
+
+          class MiniBoard(c: Context) : View(c) {
+              var d = CharArray(64) { ' ' }
+              var mv: IntArray? = null
+              var col = COLS[0]
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              override fun onDraw(cv: Canvas) {
+                  val q = width / 8f
+                  p.textAlign = Paint.Align.CENTER
+                  p.textSize = q * .85f
+                  for (i in 0 until 64) {
+                      val x = (i % 8) * q
+                      val y = (i / 8) * q
+                      p.style = Paint.Style.FILL
+                      p.color = if (((i / 8 + i % 8) and 1) == 0) 0xFFEADFC8.toInt() else 0xFF8C9D78.toInt()
+                      cv.drawRect(x, y, x + q, y + q, p)
+                      val ch = d[i]
+                      if (ch != ' ') {
+                          val g = when (ch.uppercaseChar()) { 'K' -> "♚"; 'Q' -> "♛"; 'R' -> "♜"; 'B' -> "♝"; 'N' -> "♞"; else -> "♟" } + "\uFE0E"
+                          val base = y + q * .78f
+                          p.style = Paint.Style.STROKE; p.strokeWidth = q * .07f
+                          p.color = if (ch.isUpperCase()) Color.BLACK else Color.WHITE
+                          cv.drawText(g, x + q / 2, base, p)
+                          p.style = Paint.Style.FILL
+                          p.color = if (ch.isUpperCase()) Color.WHITE else Color.BLACK
+                          cv.drawText(g, x + q / 2, base, p)
+                      }
+                  }
+                  val m = mv
+                  if (m != null) drawArrow(cv, p, 0f, 0f, q, m, col)
+              }
+          }
+
+          class PreviewView(c: Context) : View(c) {
+              var bmp: Bitmap? = null
+              override fun onDraw(cv: Canvas) {
+                  val b = bmp ?: return
+                  cv.drawBitmap(b, null, Rect(0, 0, width, height), null)
+              }
+          }
+
+          class RegionView(c: Context, var fx: Float, var fy: Float, var fs: Float, val sw: Float, val sh: Float) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var mode = 0
+              private var lx = 0f
+              private var ly = 0f
+              override fun onDraw(cv: Canvas) {
+                  p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = 0xFF00E676.toInt()
+                  cv.drawRect(fx, fy, fx + fs, fy + fs, p)
+                  p.strokeWidth = 1.5f; p.color = 0x99FFFFFF.toInt()
+                  for (i in 1..7) {
+                      cv.drawLine(fx + i * fs / 8, fy, fx + i * fs / 8, fy + fs, p)
+                      cv.drawLine(fx, fy + i * fs / 8, fx + fs, fy + i * fs / 8, p)
+                  }
                   p.style = Paint.Style.FILL
-                  val t = Path()
-                  t.moveTo(x2, y2)
-                  t.lineTo(x2 - ca * h + sa * w, y2 - sa * h - ca * w)
-                  t.lineTo(x2 - ca * h - sa * w, y2 - sa * h + ca * w)
-                  t.close()
-                  cv.drawPath(t, p)
+                  for (k in 0..3) {
+                      val cx = fx + (k % 2) * fs
+                      val cy = fy + (k / 2) * fs
+                      p.color = 0xFF00E676.toInt(); cv.drawCircle(cx, cy, 26f, p)
+                      p.color = Color.WHITE; cv.drawCircle(cx, cy, 10f, p)
+                  }
+              }
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  when (e.action) {
+                      MotionEvent.ACTION_DOWN -> {
+                          mode = 0
+                          for (k in 0..3) if (hypot(e.x - (fx + (k % 2) * fs), e.y - (fy + (k / 2) * fs)) < 70f) mode = k + 1
+                          if (mode == 0 && e.x >= fx && e.x <= fx + fs && e.y >= fy && e.y <= fy + fs) mode = 5
+                          lx = e.x; ly = e.y
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          if (mode == 5) {
+                              fx = (fx + e.x - lx).coerceIn(0f, sw - fs)
+                              fy = (fy + e.y - ly).coerceIn(0f, sh - fs)
+                          } else if (mode in 1..4) {
+                              val right = mode % 2 == 0
+                              val bottom = mode > 2
+                              val ox = if (right) fx else fx + fs
+                              val oy = if (bottom) fy else fy + fs
+                              val ns = max(max(abs(e.x - ox), abs(e.y - oy)), 150f)
+                              val nx = if (right) ox else ox - ns
+                              val ny = if (bottom) oy else oy - ns
+                              if (nx >= 0 && ny >= 0 && nx + ns <= sw && ny + ns <= sh) { fx = nx; fy = ny; fs = ns }
+                          }
+                          lx = e.x; ly = e.y
+                          invalidate()
+                      }
+                  }
+                  return true
               }
           }
 
@@ -447,9 +509,12 @@ jobs:
               private val pr = ProcessBuilder(path).redirectErrorStream(true).start()
               private val w = pr.outputStream.bufferedWriter()
               init {
-                  thread(isDaemon = true) { try { pr.inputStream.bufferedReader().forEachLine(cb) } catch (_: Exception) {} }
+                  thread(isDaemon = true) {
+                      try { pr.inputStream.bufferedReader().forEachLine(cb) } catch (e: Exception) {}
+                      cb("__exit__")
+                  }
               }
-              @Synchronized fun send(s: String) { try { w.write(s + "\n"); w.flush() } catch (_: Exception) {} }
+              @Synchronized fun send(s: String) { try { w.write(s + "\n"); w.flush() } catch (e: Exception) {} }
               fun close() { send("quit"); pr.destroy() }
           }
 
@@ -460,130 +525,344 @@ jobs:
               private lateinit var reader: ImageReader
               private lateinit var arrow: ArrowView
               private lateinit var status: TextView
+              private lateinit var mini: MiniBoard
+              private lateinit var prev: PreviewView
+              private lateinit var miniRow: LinearLayout
+              private lateinit var bar: LinearLayout
+              private lateinit var barLp: WindowManager.LayoutParams
+              private lateinit var bubble: TextView
+              private var settings: View? = null
               private var proj: MediaProjection? = null
               private var vd: VirtualDisplay? = null
               private var eng: Engine? = null
               private var W = 0
               private var H = 0
+              private var dp = 1f
               @Volatile private var alive = true
               @Volatile private var paused = false
               @Volatile private var rebase = false
+              @Volatile private var resetNow = false
               @Volatile private var box: IntArray? = null
               @Volatile private var tpl: HashMap<String, FloatArray>? = null
               @Volatile private var cache: IntArray? = null
-              private val cacheLock = Any()
               @Volatile private var best = ""
               @Volatile private var sc = ""
               @Volatile private var sw = true
               @Volatile private var white = true
-              private val reqSeq = AtomicLong(0)
-              @Volatile private var activeReqId = 0L
+              @Volatile private var autoFlip = false
+              @Volatile private var cur: CharArray? = null
+              @Volatile private var eS = "Stockfish: đang khởi động…"
+              @Volatile private var sS = "Bấm Vùng để khoanh bàn cờ."
+              @Volatile private var mS = ""
               private var cmp = ""
-              private var cur: CharArray? = null
+              private var last: IntArray? = null
+              private var cand: CharArray? = null
+              private var candN = 0
+              private val pending = AtomicInteger()
               private val views = ArrayList<View>()
-              private val OFF = arrayOf(
-                  floatArrayOf(.15f, .15f), floatArrayOf(.85f, .15f), floatArrayOf(.15f, .85f), floatArrayOf(.85f, .85f),
-                  floatArrayOf(.5f, .1f), floatArrayOf(.5f, .9f), floatArrayOf(.1f, .5f), floatArrayOf(.9f, .5f)
-              )
+              private val OFF = arrayOf(floatArrayOf(.15f, .15f), floatArrayOf(.85f, .15f), floatArrayOf(.15f, .85f), floatArrayOf(.85f, .85f), floatArrayOf(.5f, .1f), floatArrayOf(.5f, .9f), floatArrayOf(.1f, .5f), floatArrayOf(.9f, .5f))
 
               override fun onBind(i: Intent?): IBinder? = null
 
-              private fun say(t: String) { ui.post { status.text = t } }
-              private fun flip() = sp.getBoolean("flip", false)
+              private fun d(v: Int) = (v * dp).toInt()
+              private fun flip(): Boolean { val m = sp.getInt("orient", 0); return if (m == 1) false else if (m == 2) true else autoFlip }
+              private fun refreshStatus() {
+                  val t = eS + "\n" + sS + (if (mS.isNotEmpty()) "\n" + mS else "")
+                  ui.post { status.text = t }
+              }
               private fun lp(w: Int, h: Int, f: Int): WindowManager.LayoutParams {
                   val l = WindowManager.LayoutParams(w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, f, PixelFormat.TRANSLUCENT)
-                  l.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  l.layoutInDisplayCutoutMode = 1
                   return l
               }
               private fun add(v: View, l: WindowManager.LayoutParams) { wm.addView(v, l); views.add(v) }
+              private fun drop(v: View) { try { wm.removeView(v) } catch (e: Exception) {}; views.remove(v) }
+              private fun btn(t: String, f: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = t; b.textSize = 12f; b.isAllCaps = false
+                  b.minWidth = 0; b.minimumWidth = 0; b.minHeight = 0; b.minimumHeight = 0
+                  b.setPadding(d(10), d(8), d(10), d(8))
+                  b.setOnClickListener { f() }
+                  return b
+              }
+              private fun engOpts() {
+                  eng?.send("setoption name Skill Level value " + sp.getInt("skill", 20))
+                  eng?.send("setoption name Threads value " + (sp.getInt("thr", 1) + 1))
+                  eng?.send("setoption name Hash value 64")
+              }
 
               override fun onStartCommand(i: Intent?, fl: Int, id: Int): Int {
                   if (i == null || proj != null) return START_NOT_STICKY
-                  getSystemService(NotificationManager::class.java).createNotificationChannel(
-                      NotificationChannel("c", "ChessScan", NotificationManager.IMPORTANCE_LOW)
-                  )
-                  startForeground(
-                      1,
-                      Notification.Builder(this, "c")
-                          .setContentTitle("ChessScan đang chạy")
-                          .setSmallIcon(android.R.drawable.ic_menu_view)
-                          .build(),
-                      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                  )
-                  sp = getSharedPreferences("p", MODE_PRIVATE)
-                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  val bd = wm.maximumWindowMetrics.bounds
-                  W = bd.width(); H = bd.height()
-                  val dataIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      i.getParcelableExtra("d", Intent::class.java)
-                  } else {
-                      @Suppress("DEPRECATION")
-                      i.getParcelableExtra("d")
-                  }
-                  if (dataIntent == null) { stopSelf(); return START_NOT_STICKY }
-                  val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), dataIntent)
-                  proj = pr
-                  pr.registerCallback(object : MediaProjection.Callback() { override fun onStop() { ui.post { stopSelf() } } }, ui)
-                  reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2)
-                  vd = pr.createVirtualDisplay("cs", W, H, resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, null)
-                  runCatching {
-                      sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let {
-                          if (it.size == 3 && it[2] > 0 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray()
-                      }
-                  }
-                  runCatching {
-                      ObjectInputStream(FileInputStream(File(filesDir, "tpl.bin"))).use {
-                          @Suppress("UNCHECKED_CAST")
-                          tpl = it.readObject() as HashMap<String, FloatArray>
-                      }
-                  }
-                  arrow = ArrowView(this).apply { box = this@CapService.box }
-                  add(arrow, lp(-1, -1, NF or NT or LS or NL))
-                  panel()
                   try {
-                      val e = Engine(applicationInfo.nativeLibraryDir + "/libstockfish.so") { onLine(it) }
-                      e.send("uci")
-                      e.send("setoption name Skill Level value ${sp.getInt("skill", 20)}")
-                      e.send("setoption name Threads value 2")
-                      e.send("setoption name Hash value 64")
-                      e.send("isready")
-                      eng = e
-                  } catch (ex: Exception) { say("Không chạy được Stockfish: ${ex.message}") }
-                  thread(isDaemon = true) { loop() }
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("c", "ChessScan", NotificationManager.IMPORTANCE_LOW))
+                      startForeground(1, Notification.Builder(this, "c").setContentTitle("ChessScan đang chạy").setSmallIcon(android.R.drawable.ic_menu_view).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                      sp = getSharedPreferences("p", MODE_PRIVATE)
+                      wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                      dp = resources.displayMetrics.density
+                      val bd = wm.maximumWindowMetrics.bounds
+                      W = bd.width(); H = bd.height()
+                      val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), i.getParcelableExtra<Intent>("d")!!)
+                      proj = pr
+                      pr.registerCallback(object : MediaProjection.Callback() { override fun onStop() { ui.post { stopSelf() } } }, ui)
+                      reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2)
+                      vd = pr.createVirtualDisplay("cs", W, H, resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, null)
+                      runCatching { sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let { if (it.size == 3 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray() } }
+                      runCatching { ObjectInputStream(FileInputStream(File(filesDir, "tpl.bin"))).use { tpl = it.readObject() as HashMap<String, FloatArray> } }
+                      if (box != null) sS = if (tpl == null) "Chờ thế ban đầu (ván mới) để học bộ quân…" else "Đang quét…"
+                      buildUi()
+                      try {
+                          val e = Engine(applicationInfo.nativeLibraryDir + "/libstockfish.so") { onLine(it) }
+                          eng = e
+                          e.send("uci")
+                          engOpts()
+                          e.send("isready")
+                      } catch (ex: Exception) { eS = "Stockfish lỗi: " + ex.message }
+                      refreshStatus()
+                      thread(isDaemon = true) { loop() }
+                  } catch (ex: Exception) {
+                      Toast.makeText(this, "Lỗi khởi động: " + ex.message, Toast.LENGTH_LONG).show()
+                      stopSelf()
+                  }
                   return START_NOT_STICKY
               }
 
-              private fun panel() {
-                  val v = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(0xDD000000.toInt())
-                      setPadding(20, 12, 20, 12)
-                  }
-                  status = TextView(this).apply {
-                      setTextColor(Color.WHITE)
-                      textSize = 14f
-                      text = if (box == null) "Bấm “Vùng” rồi chạm 2 góc bàn cờ" else "Bấm “Học” khi bàn cờ ở thế ban đầu (nếu chưa học)"
-                  }
+              private fun buildUi() {
+                  arrow = ArrowView(this)
+                  arrow.box = box
+                  add(arrow, lp(-1, -1, NF or NT or LS or NL))
+                  bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.VERTICAL
+                  bar.setBackgroundColor(0xE6101614.toInt())
+                  bar.setPadding(d(10), d(8), d(10), d(8))
+                  status = TextView(this)
+                  status.setTextColor(Color.WHITE)
+                  status.textSize = 12f
+                  status.setPadding(0, 0, 0, d(6))
+                  status.text = eS + "\n" + sS
+                  miniRow = LinearLayout(this)
+                  prev = PreviewView(this)
+                  mini = MiniBoard(this)
+                  miniRow.addView(prev, LinearLayout.LayoutParams(d(124), d(124)))
+                  val ml = LinearLayout.LayoutParams(d(124), d(124))
+                  ml.leftMargin = d(8)
+                  miniRow.addView(mini, ml)
                   val row = LinearLayout(this)
-                  fun btn(t: String, f: () -> Unit) {
-                      row.addView(Button(this).apply { text = t; textSize = 12f; setOnClickListener { f() } })
-                  }
-                  btn("Vùng") { pickBox() }
-                  btn("Học") { learn() }
-                  btn("Lượt") { white = !white; cur?.let { go(Rec.fen(it, flip(), white)) } }
-                  btn("Dừng") { stopSelf() }
-                  v.addView(status); v.addView(row)
-                  val l = lp(-2, -2, NF).apply {
-                      gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                      y = 120
-                  }
-                  var dy = 0f; var y0 = 0
+                  row.addView(btn("Vùng") { editRegion() })
+                  row.addView(btn("Cài đặt") { toggleSettings() })
+                  row.addView(btn("Ẩn") { showBar(false) })
+                  row.addView(btn("Dừng") { stopSelf() })
+                  bar.addView(status)
+                  bar.addView(miniRow)
+                  bar.addView(row)
+                  barLp = lp(d(280), -2, NF)
+                  barLp.gravity = Gravity.TOP or Gravity.START
+                  bar.measure(View.MeasureSpec.makeMeasureSpec(d(280), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                  barLp.x = (W - d(280)) / 2
+                  barLp.y = H - bar.measuredHeight - d(90)
+                  var dx = 0f
+                  var dy = 0f
+                  var x0 = 0
+                  var y0 = 0
                   status.setOnTouchListener { _, e ->
-                      if (e.action == MotionEvent.ACTION_DOWN) { dy = e.rawY; y0 = l.y }
-                      else if (e.action == MotionEvent.ACTION_MOVE) { l.y = y0 - (e.rawY - dy).toInt(); wm.updateViewLayout(v, l) }
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; x0 = barLp.x; y0 = barLp.y }
+                          MotionEvent.ACTION_MOVE -> { barLp.x = x0 + (e.rawX - dx).toInt(); barLp.y = y0 + (e.rawY - dy).toInt(); wm.updateViewLayout(bar, barLp) }
+                      }
                       true
                   }
-                  add(v, l)
+                  add(bar, barLp)
+                  bubble = TextView(this)
+                  bubble.text = "♞"
+                  bubble.textSize = 24f
+                  bubble.setTextColor(Color.WHITE)
+                  bubble.gravity = Gravity.CENTER
+                  val g = GradientDrawable()
+                  g.shape = GradientDrawable.OVAL; g.setColor(0xDD1F6B52.toInt()); g.setStroke(d(2), Color.WHITE)
+                  bubble.background = g
+                  val bl = lp(d(52), d(52), NF)
+                  bl.gravity = Gravity.TOP or Gravity.START
+                  bl.x = W - d(80); bl.y = H / 3
+                  bubble.visibility = View.GONE
+                  var bx = 0f
+                  var by = 0f
+                  var bx0 = 0
+                  var by0 = 0
+                  var moved = false
+                  bubble.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { bx = e.rawX; by = e.rawY; bx0 = bl.x; by0 = bl.y; moved = false }
+                          MotionEvent.ACTION_MOVE -> {
+                              val ex = e.rawX - bx
+                              val ey = e.rawY - by
+                              if (abs(ex) + abs(ey) > d(8)) moved = true
+                              if (moved) { bl.x = bx0 + ex.toInt(); bl.y = by0 + ey.toInt(); wm.updateViewLayout(bubble, bl) }
+                          }
+                          MotionEvent.ACTION_UP -> if (!moved) showBar(true)
+                      }
+                      true
+                  }
+                  add(bubble, bl)
+                  applyUi()
+              }
+
+              private fun applyUi() {
+                  ui.post {
+                      arrow.frame = sp.getBoolean("frame", true)
+                      miniRow.visibility = if (sp.getBoolean("mini", true)) View.VISIBLE else View.GONE
+                      val c = COLS[sp.getInt("acol", 0)]
+                      arrow.col = c; mini.col = c
+                      if (!sp.getBoolean("arrow", true)) arrow.mv = null
+                      arrow.invalidate(); mini.invalidate()
+                  }
+              }
+
+              private fun showBar(on: Boolean) {
+                  ui.post {
+                      bar.visibility = if (on) View.VISIBLE else View.GONE
+                      bubble.visibility = if (on) View.GONE else View.VISIBLE
+                      if (!on) { settings?.let { drop(it) }; settings = null }
+                  }
+              }
+
+              private fun moveBar(b: IntArray) {
+                  ui.post {
+                      barLp.y = if (b[1] + b[2] / 2 > H / 2) d(50) else H - bar.height - d(90)
+                      try { wm.updateViewLayout(bar, barLp) } catch (e: Exception) {}
+                  }
+              }
+
+              private fun editRegion() {
+                  paused = true
+                  ui.post {
+                      bar.visibility = View.GONE
+                      bubble.visibility = View.GONE
+                      settings?.let { drop(it) }; settings = null
+                      arrow.mv = null; arrow.frame = false; arrow.invalidate()
+                      val b = box
+                      val s0 = if (b != null) b[2].toFloat() else min(W, H) * .6f
+                      val x0 = if (b != null) b[0].toFloat() else (W - s0) / 2
+                      val y0 = if (b != null) b[1].toFloat() else (H - s0) / 2
+                      val rv = RegionView(this, x0, y0, s0, W.toFloat(), H.toFloat())
+                      val root = FrameLayout(this)
+                      root.addView(rv, FrameLayout.LayoutParams(-1, -1))
+                      val tip = TextView(this)
+                      tip.text = "Kéo 4 góc cho khung xanh khớp bàn cờ (kéo bên trong để dời), rồi bấm OK"
+                      tip.setTextColor(Color.WHITE); tip.setBackgroundColor(0xAA000000.toInt()); tip.textSize = 14f
+                      tip.setPadding(d(12), d(8), d(12), d(8))
+                      val tl = FrameLayout.LayoutParams(-1, -2)
+                      tl.gravity = Gravity.TOP
+                      tl.topMargin = d(30)
+                      root.addView(tip, tl)
+                      val row = LinearLayout(this)
+                      val no = btn("Hủy") { finishEdit(root, null) }
+                      val ok = btn("OK") { finishEdit(root, floatArrayOf(rv.fx, rv.fy, rv.fs)) }
+                      no.textSize = 18f; ok.textSize = 18f
+                      row.addView(no); row.addView(ok)
+                      val rl = FrameLayout.LayoutParams(-2, -2)
+                      rl.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                      rl.bottomMargin = d(110)
+                      root.addView(row, rl)
+                      add(root, lp(-1, -1, NF or LS or NL))
+                  }
+              }
+
+              private fun finishEdit(root: View, r: FloatArray?) {
+                  drop(root)
+                  arrow.frame = sp.getBoolean("frame", true)
+                  showBar(true)
+                  if (r == null) { paused = false; return }
+                  sS = "Đang căn lưới…"; refreshStatus()
+                  thread {
+                      Thread.sleep(300)
+                      val im = latest()
+                      if (im == null) { sS = "Chưa có khung hình. Hãy bật video rồi bấm Vùng lại."; refreshStatus(); paused = false; return@thread }
+                      val px = pix(im, 0, 0, W, H)
+                      im.close()
+                      val g = IntArray(W * H) { gray(px[it]) }
+                      val b = refine(g, floatArrayOf(r[0], r[1]), floatArrayOf(r[0] + r[2], r[1] + r[2]))
+                      box = b; cache = null; cur = null; resetNow = true
+                      sp.edit().putString("box", b.joinToString(",")).apply()
+                      ui.post { arrow.box = b }
+                      moveBar(b)
+                      sS = if (tpl == null) "Đã chọn vùng. Chờ thế ban đầu (ván mới) để học bộ quân…" else "Đang quét…"
+                      mS = ""
+                      refreshStatus()
+                      paused = false
+                  }
+              }
+
+              private fun toggleSettings() {
+                  val old = settings
+                  if (old != null) { drop(old); settings = null; return }
+                  val v = LinearLayout(this)
+                  v.orientation = LinearLayout.VERTICAL
+                  v.setPadding(d(14), d(10), d(14), d(12))
+                  fun label(t: String): TextView {
+                      val x = TextView(this)
+                      x.text = t; x.setTextColor(Color.WHITE); x.textSize = 13f; x.setPadding(0, d(8), 0, d(2))
+                      v.addView(x)
+                      return x
+                  }
+                  fun seek(name: String, key: String, max: Int, def: Int, fmt: (Int) -> String, done: () -> Unit) {
+                      val l = label("")
+                      val s = SeekBar(this)
+                      s.max = max; s.progress = sp.getInt(key, def)
+                      l.text = name + ": " + fmt(s.progress)
+                      s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar, p: Int, u: Boolean) { l.text = name + ": " + fmt(p); sp.edit().putInt(key, p).apply() }
+                          override fun onStartTrackingTouch(sb: SeekBar) {}
+                          override fun onStopTrackingTouch(sb: SeekBar) { done() }
+                      })
+                      v.addView(s)
+                  }
+                  fun swc(name: String, key: String, def: Boolean) {
+                      val s = Switch(this)
+                      s.text = name; s.setTextColor(Color.WHITE); s.textSize = 13f; s.isChecked = sp.getBoolean(key, def)
+                      s.setOnCheckedChangeListener { _, c -> sp.edit().putBoolean(key, c).apply(); applyUi() }
+                      v.addView(s)
+                  }
+                  seek("Độ mạnh Stockfish (Skill)", "skill", 20, 20, { "$it" }, { engOpts() })
+                  seek("Thời gian nghĩ mỗi nước", "msp", 40, 8, { "${200 + it * 100} ms" }, {})
+                  seek("Số luồng CPU", "thr", 3, 1, { "${it + 1}" }, { engOpts() })
+                  label("Màu mũi tên")
+                  val cr = LinearLayout(this)
+                  for (i in COLS.indices) {
+                      val c = View(this)
+                      val g = GradientDrawable()
+                      g.shape = GradientDrawable.OVAL; g.setColor(COLS[i] or 0xFF000000.toInt()); g.setStroke(d(2), Color.WHITE)
+                      c.background = g
+                      c.setOnClickListener { sp.edit().putInt("acol", i).apply(); applyUi() }
+                      val cl = LinearLayout.LayoutParams(d(34), d(34))
+                      cl.rightMargin = d(10)
+                      cr.addView(c, cl)
+                  }
+                  v.addView(cr)
+                  swc("Vẽ mũi tên lên bàn cờ", "arrow", true)
+                  swc("Hiện khung vùng quét", "frame", true)
+                  swc("Hiện ảnh quét và bàn cờ nhỏ", "mini", true)
+                  val ob = btn("") {}
+                  fun otxt() = "Hướng bàn cờ: " + arrayOf("Tự động", "Trắng ở dưới", "Đen ở dưới")[sp.getInt("orient", 0)]
+                  ob.text = otxt()
+                  ob.setOnClickListener { sp.edit().putInt("orient", (sp.getInt("orient", 0) + 1) % 3).apply(); ob.text = otxt(); resetNow = true; cur = null }
+                  v.addView(ob)
+                  val tb = btn("") {}
+                  fun ttxt() = "Lượt đi: " + (if (white) "Trắng" else "Đen") + " (chạm để đổi)"
+                  tb.text = ttxt()
+                  tb.setOnClickListener { white = !white; tb.text = ttxt(); cur?.let { go(Rec.fen(it, flip(), white)) } }
+                  v.addView(tb)
+                  v.addView(btn("Học lại bộ quân (chờ ván mới)") {
+                      tpl = null; File(filesDir, "tpl.bin").delete(); cur = null; resetNow = true
+                      sS = "Chờ thế ban đầu (ván mới) để học bộ quân…"; refreshStatus()
+                  })
+                  v.addView(btn("Đóng") { settings?.let { drop(it) }; settings = null })
+                  val sv = ScrollView(this)
+                  sv.setBackgroundColor(0xF2101614.toInt())
+                  sv.addView(v)
+                  val l = lp(d(300), H * 62 / 100, NF)
+                  l.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  l.y = d(50)
+                  add(sv, l)
+                  settings = sv
               }
 
               private fun latest(): Image? {
@@ -593,27 +872,13 @@ jobs:
 
               private fun region(b: IntArray): IntArray? {
                   val im = reader.acquireLatestImage()
-                  if (im != null) {
-                      try {
-                          val snap = pix(im, b[0], b[1], b[2], b[2])
-                          synchronized(cacheLock) { cache = snap }
-                      } finally { im.close() }
-                  }
-                  return synchronized(cacheLock) { cache?.copyOf() }
+                  if (im != null) { try { cache = pix(im, b[0], b[1], b[2], b[2]) } finally { im.close() } }
+                  return cache
               }
 
-              private fun sig(px: IntArray, s: Int) = IntArray(1024) {
-                  val y = min(s - 1, (it / 32) * s / 32 + s / 64)
-                  val x = min(s - 1, (it % 32) * s / 32 + s / 64)
-                  val idx = y * s + x
-                  if (idx in px.indices) gray(px[idx]) else 0
-              }
+              private fun sig(px: IntArray, s: Int) = IntArray(1024) { gray(px[((it / 32) * s / 32 + s / 64) * s + (it % 32) * s / 32 + s / 64]) }
 
-              private fun cells(a: IntArray, b: IntArray): Int {
-                  var n = 0
-                  for (i in a.indices) if (abs(a[i] - b[i]) > 40) n++
-                  return n
-              }
+              private fun cells(a: IntArray, b: IntArray): Int { var n = 0; for (i in a.indices) if (abs(a[i] - b[i]) > 40) n++; return n }
 
               private fun smp(g: IntArray, x: Float, y: Float): Int {
                   val xi = x.roundToInt(); val yi = y.roundToInt()
@@ -633,93 +898,42 @@ jobs:
 
               private fun refine(g: IntArray, a: FloatArray, b: FloatArray): IntArray {
                   val x0 = min(a[0], b[0]); val y0 = min(a[1], b[1])
-                  val s0 = max(64f, (abs(a[0] - b[0]) + abs(a[1] - b[1])) / 2)
+                  val s0 = (abs(a[0] - b[0]) + abs(a[1] - b[1])) / 2
                   val st = s0 / 80
                   var bx = x0; var by = y0; var bs = s0; var bv = Long.MIN_VALUE
-                  for (i in -5..5) for (j in -5..5) for (k in -8..8) {
+                  for (i in -7..7) for (j in -7..7) for (k in -12..12) {
                       val x = x0 + i * st; val y = y0 + j * st; val s = s0 + k * st
                       val v = score(g, x, y, s)
                       if (v > bv) { bv = v; bx = x; by = y; bs = s }
                   }
-                  val x = max(0, min(bx.roundToInt(), W - 1))
-                  val y = max(0, min(by.roundToInt(), H - 1))
-                  val size = max(64, min(bs.roundToInt(), min(W - x, H - y)))
-                  return intArrayOf(x, y, size)
+                  val x = max(0, bx.roundToInt()); val y = max(0, by.roundToInt())
+                  return intArrayOf(x, y, min(bs.roundToInt(), min(W - x, H - y)))
               }
 
-              private fun pickBox() {
-                  paused = true
-                  thread {
-                      val im = latest()
-                      if (im == null) { say("Chưa có khung hình. Hãy bật video rồi thử lại."); paused = false; return@thread }
-                      val px = pix(im, 0, 0, W, H)
-                      im.close()
-                      val g = IntArray(W * H) { gray(px[it]) }
-                      ui.post {
-                          val pts = ArrayList<FloatArray>()
-                          val t = TextView(this).apply {
-                              text = "Chạm góc TRÊN-TRÁI rồi góc DƯỚI-PHẢI của bàn cờ"
-                              setTextColor(Color.WHITE); setBackgroundColor(0x55000000); textSize = 18f
-                              gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; setPadding(30, 220, 30, 0)
-                          }
-                          t.setOnTouchListener { _, e ->
-                              if (e.action == MotionEvent.ACTION_DOWN) {
-                                  pts.add(floatArrayOf(e.rawX, e.rawY))
-                                  if (pts.size == 2) {
-                                      wm.removeView(t); views.remove(t)
-                                      thread {
-                                          val b = refine(g, pts[0], pts[1])
-                                          box = b
-                                          synchronized(cacheLock) { cache = null }
-                                          sp.edit().putString("box", b.joinToString(",")).apply()
-                                          ui.post { arrow.box = b }
-                                          say("Đã chọn vùng. Bấm Học khi bàn cờ đang ở thế ban đầu.")
-                                          paused = false
-                                      }
-                                  }
-                              }
-                              true
-                          }
-                          add(t, lp(-1, -1, NF or LS or NL))
-                      }
-                  }
+              private fun showPreview(px: IntArray, s: Int) {
+                  val bm = Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888)
+                  ui.post { prev.bmp = bm; prev.invalidate() }
               }
 
-              private fun learn() {
-                  val b = box ?: return say("Chọn vùng bàn cờ trước.")
-                  paused = true
-                  thread {
-                      val im = latest()
-                      if (im == null) { say("Chưa có khung hình."); paused = false; return@thread }
-                      val px = pix(im, b[0], b[1], b[2], b[2])
-                      im.close()
-                      val t = Rec.learn(px, b[2], flip())
-                      tpl = t
-                      runCatching { ObjectOutputStream(FileOutputStream(File(filesDir, "tpl.bin"))).use { it.writeObject(t) } }
-                      synchronized(cacheLock) { cache = null }
-                      cur = null; best = ""
-                      say("Đã học bộ quân. Đang quét...")
-                      paused = false
-                  }
-              }
+              private fun showMini(a: CharArray) { ui.post { mini.d = a; mini.invalidate() } }
 
               private fun go(fen: String) {
-                  val id = reqSeq.incrementAndGet()
-                  activeReqId = id
                   sc = ""; sw = white; best = ""
+                  pending.incrementAndGet()
                   eng?.send("stop")
                   eng?.send("position fen $fen")
-                  eng?.send("go movetime ${sp.getInt("msp", 8) * 100 + 200}")
+                  eng?.send("go movetime " + (200 + sp.getInt("msp", 8) * 100))
               }
 
               private fun onLine(l: String) {
-                  if (l.startsWith("info") && l.contains(" score ")) {
+                  if (l == "uciok") { eS = "Stockfish ✓ sẵn sàng"; refreshStatus() }
+                  else if (l == "__exit__") { eS = "Stockfish đã dừng hoặc không chạy được"; refreshStatus() }
+                  else if (l.startsWith("info") && l.contains(" score ")) {
                       Regex("score (cp|mate) (-?\\d+)").find(l)?.let { sc = it.groupValues[1] + " " + it.groupValues[2] }
                   } else if (l.startsWith("bestmove")) {
+                      if (pending.decrementAndGet() > 0) return
                       val m = l.split(" ").getOrNull(1) ?: return
                       if (!Regex("^[a-h][1-8][a-h][1-8]").containsMatchIn(m)) return
-                      val reqId = activeReqId
-                      if (reqId != reqSeq.get()) return
                       best = m
                       showMove(m)
                   }
@@ -727,64 +941,105 @@ jobs:
 
               private fun showMove(m: String) {
                   val f = Rec.idx(m.substring(0, 2), flip())
-                  val d = Rec.idx(m.substring(2, 4), flip())
+                  val t2 = Rec.idx(m.substring(2, 4), flip())
                   val p = sc.split(" ")
                   val v = p.getOrNull(1)?.toIntOrNull() ?: 0
                   val x = if (sw) v else -v
                   val e = if (sc.isEmpty()) "" else if (p[0] == "mate") (if (x > 0) "M$x" else "-M${-x}") else String.format("%+.2f", x / 100f)
-                  val msg = "Nước tốt nhất: ${m.substring(0, 2)}→${m.substring(2, 4)}  $e\n$cmp"
+                  mS = "Nước tốt nhất: " + m.substring(0, 2) + "→" + m.substring(2, 4) + "  " + e + (if (cmp.isNotEmpty()) "\n" + cmp else "")
+                  refreshStatus()
                   ui.post {
-                      arrow.mv = if (sp.getBoolean("arrow", true)) intArrayOf(f, d) else null
+                      val mv = intArrayOf(f, t2)
+                      arrow.mv = if (sp.getBoolean("arrow", true)) mv else null
                       arrow.invalidate()
-                      status.text = msg
+                      mini.mv = mv; mini.invalidate()
                       rebase = true
                   }
               }
 
+              private fun tick() {
+                  val b = box
+                  if (b == null || paused) { last = null; return }
+                  if (resetNow) { resetNow = false; last = null; cand = null; candN = 0 }
+                  val p0 = region(b) ?: return
+                  if (rebase) { Thread.sleep(250); rebase = false; last = region(b)?.let { sig(it, b[2]) }; return }
+                  val s0 = sig(p0, b[2])
+                  val l = last
+                  if (l != null && cells(l, s0) < 8) return
+                  ui.post { arrow.mv = null; arrow.invalidate(); mini.mv = null; mini.invalidate() }
+                  var q0 = s0
+                  for (k in 0 until 10) {
+                      Thread.sleep(300)
+                      val pp = region(b) ?: continue
+                      val s1 = sig(pp, b[2])
+                      if (cells(q0, s1) < 3) break
+                      q0 = s1
+                  }
+                  val px = cache ?: return
+                  last = sig(px, b[2])
+                  showPreview(px, b[2])
+                  val ps = Array(64) { Rec.prep(px, b[2], it / 8, it % 8) }
+                  val sl = Rec.startLike(ps)
+                  if (sl != 0) {
+                      autoFlip = sl == 2
+                      val t = Rec.learn(ps, autoFlip)
+                      tpl = t
+                      try { ObjectOutputStream(FileOutputStream(File(filesDir, "tpl.bin"))).use { it.writeObject(t) } } catch (e: Exception) {}
+                      val a = Rec.start(autoFlip)
+                      cur = a; white = true; cmp = ""; cand = null; candN = 0
+                      sS = "Ván mới: đã học bộ quân ✓"; mS = ""
+                      refreshStatus(); showMini(a)
+                      go(Rec.fen(a, flip(), true))
+                      return
+                  }
+                  val t = tpl
+                  if (t == null) { sS = "Chưa có mẫu quân. Đợi ván mới (thế ban đầu) để app tự học."; refreshStatus(); return }
+                  val a = Rec.recog(ps, t)
+                  if (!Rec.valid(a)) { sS = "Chưa đọc được bàn cờ. Kiểm tra khung quét (nút Vùng)."; refreshStatus(); return }
+                  val pv = cur
+                  if (pv != null) {
+                      if (pv.contentEquals(a)) { if (best.isNotEmpty()) showMove(best); return }
+                      if (!Rec.plausible(pv, a)) {
+                          val c = cand
+                          if (c != null && c.contentEquals(a)) candN++ else { cand = a; candN = 1 }
+                          if (candN < 3) { last = null; if (best.isNotEmpty()) showMove(best); return }
+                      }
+                  }
+                  cand = null; candN = 0
+                  val tn = Rec.turnOf(pv, a)
+                  if (tn != null) white = tn
+                  if (sp.getInt("orient", 0) == 0) {
+                      val ws = Rec.wbScore(a)
+                      if (ws != null) { if (ws > 1f) autoFlip = false else if (ws < -1f) autoFlip = true }
+                  }
+                  cmp = ""
+                  val bs = best
+                  if (pv != null && bs.length >= 4) {
+                      val f = Rec.idx(bs.substring(0, 2), flip())
+                      val t2 = Rec.idx(bs.substring(2, 4), flip())
+                      val ok = pv[f] != ' ' && a[f] == ' ' && a[t2] != ' ' && a[t2].isUpperCase() == pv[f].isUpperCase()
+                      cmp = if (ok) "✓ Streamer đi trùng engine" else "✗ Streamer đi khác engine (engine: $bs)"
+                  }
+                  cur = a
+                  sS = "Đang quét • " + (if (white) "Trắng" else "Đen") + " đi"
+                  showMini(a)
+                  go(Rec.fen(a, flip(), white))
+              }
+
               private fun loop() {
-                  var last: IntArray? = null
                   while (alive) {
                       Thread.sleep(350)
-                      val b = box
-                      val t = tpl
-                      if (b == null || t == null || paused) { last = null; continue }
-                      val p0 = region(b) ?: continue
-                      if (rebase) { Thread.sleep(250); rebase = false; last = region(b)?.let { sig(it, b[2]) }; continue }
-                      val s0 = sig(p0, b[2])
-                      val l = last
-                      if (l != null && cells(l, s0) < 8) continue
-                      ui.post { arrow.mv = null; arrow.invalidate() }
-                      var ps = s0
-                      for (k in 0 until 10) {
-                          Thread.sleep(300)
-                          val pp = region(b) ?: continue
-                          val s1 = sig(pp, b[2])
-                          if (cells(ps, s1) < 3) break
-                          ps = s1
+                      try { tick() } catch (e: Exception) {
+                          sS = "Lỗi quét: " + e.javaClass.simpleName + " " + (e.message ?: "")
+                          refreshStatus()
+                          Thread.sleep(1000)
                       }
-                      val px = synchronized(cacheLock) { cache?.copyOf() } ?: continue
-                      last = sig(px, b[2])
-                      val a = Rec.recog(px, b[2], t)
-                      if (!Rec.valid(a)) { say("Không đọc được bàn cờ. Thử chọn lại Vùng hoặc Học lại."); continue }
-                      val pv = cur
-                      if (pv != null && pv.contentEquals(a)) { if (best.isNotEmpty()) showMove(best); continue }
-                      val tn = Rec.turnOf(pv, a)
-                      if (tn != null) white = tn
-                      cmp = ""
-                      if (pv != null && best.length >= 4) {
-                          val f = Rec.idx(best.substring(0, 2), flip())
-                          val d = Rec.idx(best.substring(2, 4), flip())
-                          val ok = pv[f] != ' ' && a[f] == ' ' && a[d] != ' ' && a[d].isUpperCase() == pv[f].isUpperCase()
-                          cmp = if (ok) "✓ Streamer đi trùng engine" else "✗ Streamer đi khác engine (engine: $best)"
-                      }
-                      cur = a
-                      go(Rec.fen(a, flip(), white))
                   }
               }
 
               override fun onDestroy() {
                   alive = false
-                  try { views.forEach { wm.removeView(it) } } catch (_: Exception) {}
+                  try { ArrayList(views).forEach { wm.removeView(it) } } catch (e: Exception) {}
                   eng?.close()
                   vd?.release()
                   proj?.stop()
@@ -798,11 +1053,9 @@ jobs:
         run: |
           mkdir -p /tmp/sf app/src/main/jniLibs/arm64-v8a
           gh release download --repo official-stockfish/Stockfish --pattern 'stockfish-android-arm64*' --dir /tmp/sf
-          ls -la /tmp/sf
           cd /tmp/sf
           for f in *.tar.gz; do tar -xzf "$f"; done
-          find /tmp/sf -maxdepth 4 -type f
-          B=$(find /tmp/sf -type f -name 'stockfish*' -size +5M ! -name '*.tar*' ! -name '*.nnue' | head -1)
+          B=$(find /tmp/sf -type f -name 'stockfish*' -size +5M ! -name '*.tar*' | head -1)
           echo "Stockfish binary: $B"
           test -n "$B"
           cd "$GITHUB_WORKSPACE"
@@ -815,9 +1068,7 @@ jobs:
           name: ChessScan-APK
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Release
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v${GITHUB_RUN_NUMBER}}"
-          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "ChessScan $TAG" --notes "Tải app-debug.apk rồi cài"
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "ChessScan v${{ github.run_number }}" --notes "Tải app-debug.apk rồi cài"
