@@ -331,20 +331,37 @@ jobs:
                   return intArrayOf(Math.round(fx[0]), Math.round(fy[0]), Math.round(8 * (fx[1] + fy[1]) / 2))
               }
 
+              fun err0(o: FloatArray, t: FloatArray): Float {
+                  var e = 0f
+                  for (j in o.indices) { val z = o[j] - t[j]; e += z * z }
+                  return e / (N * N)
+              }
+
               fun recog(ps: Array<Prep>, t: HashMap<String, FloatArray>): Rd {
                   val out = CharArray(64) { ' ' }
                   var good = 0
                   var occ = 0
                   var sum = 0f
+                  val e0 = FloatArray(SYM.length)
+                  val tt = arrayOfNulls<FloatArray>(SYM.length)
                   for (i in 0 until 64) {
                       val P = ps[i]
                       if (P.f < .2f) continue
                       val o = rend(P, t["cn" + P.p]!!)
-                      var b = ' '; var mn = Float.MAX_VALUE; var mn2 = Float.MAX_VALUE
-                      for (sy in SYM) {
-                          val tt = t["" + sy + P.p] ?: continue
-                          val e = err(o, tt)
-                          if (e < mn) { mn2 = mn; mn = e; b = sy } else if (e < mn2) mn2 = e
+                      for (j in SYM.indices) {
+                          val tm = t["" + SYM[j] + P.p]
+                          tt[j] = tm
+                          e0[j] = if (tm == null) Float.MAX_VALUE else err0(o, tm)
+                      }
+                      var mn = Float.MAX_VALUE
+                      var mn2 = Float.MAX_VALUE
+                      var b = ' '
+                      val order = SYM.indices.sortedBy { e0[it] }
+                      for (r in 0 until 3) {
+                          val j = order[r]
+                          val tm = tt[j] ?: continue
+                          val e = err(o, tm)
+                          if (e < mn) { mn2 = mn; mn = e; b = SYM[j] } else if (e < mn2) mn2 = e
                       }
                       out[i] = b; occ++; sum += mn
                       if (mn < .6f * mn2) good++
@@ -704,7 +721,7 @@ jobs:
               private var settings: View? = null
               private var proj: MediaProjection? = null
               private var vd: VirtualDisplay? = null
-              private var eng: Engine? = null
+              private val engs = arrayOfNulls<Engine>(2)
               private var sprites: Map<Char, IntArray> = HashMap()
               private var W = 0
               private var H = 0
@@ -715,22 +732,26 @@ jobs:
               @Volatile private var resetNow = false
               @Volatile private var box: IntArray? = null
               @Volatile private var tpl: HashMap<String, FloatArray>? = null
-              @Volatile private var cache: IntArray? = null
               @Volatile private var autoFlip = false
               @Volatile private var cur: CharArray? = null
-              @Volatile private var job = 0
+              @Volatile private var force = false
+              private var retries = 0
+              private var held: Image? = null
+              private val fl = Any()
+              private var gridLast: IntArray? = null
+              private var spCn: Array<FloatArray>? = null
+              private var spT: HashMap<String, FloatArray>? = null
+              private val wanted = booleanArrayOf(false, false)
+              private val pend = arrayOf(AtomicInteger(), AtomicInteger())
               @Volatile private var eS = "Stockfish: đang khởi động…"
               @Volatile private var sS = "Bấm Vùng để khoanh bàn cờ."
               @Volatile private var mS = ""
               private var cmp = ""
-              private var last: IntArray? = null
               private var cand: CharArray? = null
               private var candN = 0
               private val bm = arrayOf("", "")
               private val scs = arrayOf("", "")
               private val fens = arrayOf("", "")
-              private val queue = java.util.ArrayDeque<Int>()
-              private val pending = AtomicInteger()
               private val views = ArrayList<View>()
 
               override fun onBind(i: Intent?): IBinder? = null
@@ -757,9 +778,11 @@ jobs:
                   return b
               }
               private fun engOpts() {
-                  eng?.send("setoption name Skill Level value " + sp.getInt("skill", 20))
-                  eng?.send("setoption name Threads value " + (sp.getInt("thr", 1) + 1))
-                  eng?.send("setoption name Hash value 64")
+                  for (e in engs) {
+                      e?.send("setoption name Skill Level value " + sp.getInt("skill", 20))
+                      e?.send("setoption name Threads value " + (sp.getInt("thr", 1) + 1))
+                      e?.send("setoption name Hash value 16")
+                  }
               }
 
               private fun loadSprites() {
@@ -788,19 +811,21 @@ jobs:
                       val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), i.getParcelableExtra<Intent>("d")!!)
                       proj = pr
                       pr.registerCallback(object : MediaProjection.Callback() { override fun onStop() { ui.post { stopSelf() } } }, ui)
-                      reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2)
+                      reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 3)
                       vd = pr.createVirtualDisplay("cs", W, H, resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, null)
                       runCatching { sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let { if (it.size == 3 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray() } }
                       loadSprites()
                       sS = if (sprites.isEmpty()) "Thiếu bộ quân mẫu trong app, cần thế ban đầu để học." else if (box == null) "Bấm Vùng để khoanh bàn cờ." else "Đang quét…"
                       buildUi()
-                      try {
-                          val e = Engine(applicationInfo.nativeLibraryDir + "/libstockfish.so") { onLine(it) }
-                          eng = e
-                          e.send("uci")
-                          engOpts()
-                          e.send("isready")
-                      } catch (ex: Exception) { eS = "Stockfish lỗi: " + ex.message }
+                      for (k in 0..1) {
+                          try {
+                              val e = Engine(applicationInfo.nativeLibraryDir + "/libstockfish.so") { onLine(k, it) }
+                              engs[k] = e
+                              e.send("uci")
+                          } catch (ex: Exception) { eS = "Stockfish lỗi: " + ex.message }
+                      }
+                      engOpts()
+                      for (e in engs) e?.send("isready")
                       refreshStatus()
                       thread(isDaemon = true) { loop() }
                   } catch (ex: Exception) {
@@ -959,27 +984,31 @@ jobs:
                   if (r == null) { paused = false; return }
                   sS = "Đang căn lưới…"; refreshStatus()
                   thread {
-                      Thread.sleep(350)
-                      var b = intArrayOf(r[0].roundToInt(), r[1].roundToInt(), r[2].roundToInt())
-                      val im = latest()
-                      if (im != null) {
-                          val px = pix(im, 0, 0, W, H)
-                          im.close()
-                          val g = IntArray(W * H) { gray(px[it]) }
-                          b = Rec.fit(g, W, H, b[0], b[1], b[2])
+                      try {
+                          Thread.sleep(350)
+                          var b = intArrayOf(r[0].roundToInt(), r[1].roundToInt(), r[2].roundToInt())
+                          refreshFrame()
+                          val g = withFrame { fr ->
+                              val px = pix(fr, 0, 0, W, H)
+                              IntArray(W * H) { gray(px[it]) }
+                          }
+                          if (g != null) b = Rec.fit(g, W, H, b[0], b[1], b[2])
+                          val x = max(0, min(b[0], W - 80))
+                          val y = max(0, min(b[1], H - 80))
+                          val sz = max(80, min(b[2], min(W - x, H - y)))
+                          val nb = intArrayOf(x, y, sz)
+                          box = nb; cur = null; resetNow = true
+                          sp.edit().putString("box", nb.joinToString(",")).apply()
+                          ui.post { arrow.box = nb }
+                          moveBar(nb)
+                          sS = "Đang quét…"; mS = ""
+                          refreshStatus()
+                      } catch (e: Exception) {
+                          sS = "Lỗi căn lưới: " + e.javaClass.simpleName + " " + (e.message ?: "")
+                          refreshStatus()
+                      } finally {
+                          paused = false
                       }
-                      val x = max(0, min(b[0], W - 80))
-                      val y = max(0, min(b[1], H - 80))
-                      val s = max(80, min(b[2], min(W - x, H - y)))
-                      val nb = intArrayOf(x, y, s)
-                      box = nb; cache = null; cur = null; resetNow = true
-                      sp.edit().putString("box", nb.joinToString(",")).apply()
-                      ui.post { arrow.box = nb }
-                      moveBar(nb)
-                      sS = "Đang quét…"
-                      mS = ""
-                      refreshStatus()
-                      paused = false
                   }
               }
 
@@ -1029,7 +1058,7 @@ jobs:
                       v.addView(cr)
                   }
                   seek("Độ mạnh Stockfish (Skill)", "skill", 20, 20, { "$it" }, { engOpts() })
-                  seek("Thời gian nghĩ mỗi bên", "msp", 40, 8, { "${200 + it * 100} ms" }, {})
+                  seek("Thời gian nghĩ mỗi bên", "msp", 40, 3, { "${200 + it * 100} ms" }, {})
                   seek("Số luồng CPU", "thr", 3, 1, { "${it + 1}" }, { engOpts() })
                   swc("Gợi ý nước cho Trắng", "showw", true)
                   swc("Gợi ý nước cho Đen", "showb", true)
@@ -1054,20 +1083,52 @@ jobs:
                   settings = sv
               }
 
-              private fun latest(): Image? {
-                  repeat(20) { reader.acquireLatestImage()?.let { return it }; Thread.sleep(50) }
-                  return null
-              }
-
-              private fun region(b: IntArray): IntArray? {
+              private fun refreshFrame(): Boolean = synchronized(fl) {
                   val im = reader.acquireLatestImage()
-                  if (im != null) { try { cache = pix(im, b[0], b[1], b[2], b[2]) } finally { im.close() } }
-                  return cache
+                  if (im == null) false else { held?.close(); held = im; true }
               }
 
-              private fun sig(px: IntArray, s: Int) = IntArray(1024) { gray(px[((it / 32) * s / 32 + s / 64) * s + (it % 32) * s / 32 + s / 64]) }
+              private fun <T> withFrame(f: (Image) -> T): T? = synchronized(fl) {
+                  val h = held
+                  if (h == null) null else f(h)
+              }
 
-              private fun cells(a: IntArray, b: IntArray): Int { var n = 0; for (i in a.indices) if (abs(a[i] - b[i]) > 40) n++; return n }
+              // lưới 48x48 màu lấy mẫu trực tiếp từ khung hình, đủ nhạy cả với quân trắng đi trên ô sáng
+              private fun grid(im: Image, b: IntArray): IntArray {
+                  val pl = im.planes[0]
+                  val buf = pl.buffer
+                  val rs = pl.rowStride
+                  val g = IntArray(48 * 48 * 3)
+                  for (cy in 0 until 48) for (cx in 0 until 48) {
+                      var r = 0; var gg = 0; var bb = 0
+                      for (k in 0..3) {
+                          val x = b[0] + ((cx + (if ((k and 1) == 0) 0.25f else 0.75f)) * b[2] / 48f).toInt()
+                          val y = b[1] + ((cy + (if ((k and 2) == 0) 0.25f else 0.75f)) * b[2] / 48f).toInt()
+                          val i = y * rs + x * 4
+                          r += buf.get(i).toInt() and 255
+                          gg += buf.get(i + 1).toInt() and 255
+                          bb += buf.get(i + 2).toInt() and 255
+                      }
+                      val o = (cy * 48 + cx) * 3
+                      g[o] = r / 4; g[o + 1] = gg / 4; g[o + 2] = bb / 4
+                  }
+                  return g
+              }
+
+              private fun gdiff(a: IntArray, b: IntArray): Int {
+                  var n = 0
+                  for (i in 0 until 48 * 48) { val o = i * 3; if (abs(a[o] - b[o]) + abs(a[o + 1] - b[o + 1]) + abs(a[o + 2] - b[o + 2]) > 60) n++ }
+                  return n
+              }
+
+              private fun builtin(cn: Array<FloatArray>): HashMap<String, FloatArray> {
+                  val c = spCn
+                  val t = spT
+                  if (c != null && t != null && (0..1).all { p -> (0..2).all { abs(c[p][it] - cn[p][it]) < 4f } }) return t
+                  val nt = Rec.fromSprites(sprites, cn)
+                  spCn = cn; spT = nt
+                  return nt
+              }
 
               private fun showPreview(px: IntArray, s: Int) {
                   val bmp = Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888)
@@ -1076,40 +1137,36 @@ jobs:
 
               private fun showMini(a: CharArray) { ui.post { mini.d = a; mini.invalidate() } }
 
-              // tìm nước tốt nhất cho CẢ HAI bên (không cần biết ai đến lượt)
+              // tìm nước tốt nhất cho CẢ HAI bên cùng lúc (không cần biết ai đến lượt), mỗi bên một engine
               private fun go(a: CharArray) {
                   val f = flip()
                   for (k in 0..1) {
                       val white = k == 0
-                      fens[k] = if (sp.getBoolean(if (white) "showw" else "showb", true) && Rec.legal(a, f, white)) Rec.fen(a, f, white) else ""
                       bm[k] = ""; scs[k] = ""
+                      val fen = if (sp.getBoolean(if (white) "showw" else "showb", true) && Rec.legal(a, f, white)) Rec.fen(a, f, white) else ""
+                      fens[k] = fen
+                      val e = engs[k] ?: continue
+                      e.send("stop")
+                      wanted[k] = fen.isNotEmpty()
+                      if (fen.isEmpty()) continue
+                      pend[k].incrementAndGet()
+                      e.send("position fen $fen")
+                      e.send("go movetime " + (200 + sp.getInt("msp", 3) * 100))
                   }
-                  synchronized(queue) { queue.clear(); for (k in 0..1) if (fens[k].isNotEmpty()) queue.add(k) }
                   mS = ""
-                  nextJob(true)
               }
 
-              private fun nextJob(fresh: Boolean) {
-                  val k = synchronized(queue) { queue.poll() }
-                  if (fresh) eng?.send("stop")
-                  if (k == null) return
-                  job = k
-                  pending.incrementAndGet()
-                  eng?.send("position fen " + fens[k])
-                  eng?.send("go movetime " + (200 + sp.getInt("msp", 8) * 100))
-              }
-
-              private fun onLine(l: String) {
-                  if (l == "uciok") { eS = "Stockfish ✓ sẵn sàng"; refreshStatus() }
+              private fun onLine(k: Int, l: String) {
+                  if (l == "uciok") { if (k == 0) { eS = "Stockfish ✓ sẵn sàng"; refreshStatus() } }
                   else if (l == "__exit__") { eS = "Stockfish đã dừng hoặc không chạy được"; refreshStatus() }
                   else if (l.startsWith("info") && l.contains(" score ")) {
-                      Regex("score (cp|mate) (-?\\d+)").find(l)?.let { scs[job] = it.groupValues[1] + " " + it.groupValues[2] }
+                      Regex("score (cp|mate) (-?\\d+)").find(l)?.let { scs[k] = it.groupValues[1] + " " + it.groupValues[2] }
                   } else if (l.startsWith("bestmove")) {
-                      if (pending.decrementAndGet() > 0) return
+                      if (pend[k].decrementAndGet() > 0) return
+                      if (!wanted[k]) return
                       val m = l.split(" ").getOrNull(1) ?: return
-                      if (Regex("^[a-h][1-8][a-h][1-8]").containsMatchIn(m)) bm[job] = m
+                      if (Regex("^[a-h][1-8][a-h][1-8]").containsMatchIn(m)) bm[k] = m
                       showMoves()
-                      nextJob(false)
                   }
               }
 
@@ -1145,24 +1202,36 @@ jobs:
 
               private fun tick() {
                   val b = box
-                  if (b == null || paused) { last = null; return }
-                  if (resetNow) { resetNow = false; last = null; cand = null; candN = 0 }
-                  val p0 = region(b) ?: return
-                  if (rebase) { Thread.sleep(250); rebase = false; last = region(b)?.let { sig(it, b[2]) }; return }
-                  val s0 = sig(p0, b[2])
-                  val l = last
-                  if (l != null && cells(l, s0) < 8) return
-                  ui.post { arrow.mv[0] = null; arrow.mv[1] = null; arrow.invalidate(); mini.mv[0] = null; mini.mv[1] = null; mini.invalidate() }
-                  var q0 = s0
-                  for (k in 0 until 10) {
-                      Thread.sleep(300)
-                      val pp = region(b) ?: continue
-                      val s1 = sig(pp, b[2])
-                      if (cells(q0, s1) < 3) break
-                      q0 = s1
+                  if (b == null || paused) { gridLast = null; return }
+                  if (resetNow) { resetNow = false; gridLast = null; cand = null; candN = 0; retries = 0; force = false }
+                  refreshFrame()
+                  val gc = withFrame { grid(it, b) } ?: return
+                  if (rebase) {
+                      rebase = false
+                      Thread.sleep(150)
+                      refreshFrame()
+                      gridLast = withFrame { grid(it, b) }
+                      return
                   }
-                  val px = cache ?: return
-                  last = sig(px, b[2])
+                  val gl = gridLast
+                  if (!force && gl != null && gdiff(gl, gc) < 5) return
+                  force = false
+                  ui.post { arrow.mv[0] = null; arrow.mv[1] = null; arrow.invalidate(); mini.mv[0] = null; mini.mv[1] = null; mini.invalidate() }
+                  Thread.sleep(150)
+                  var pg: IntArray? = null
+                  var stable = 0
+                  var n = 0
+                  while (n < 25 && stable < 2) {
+                      Thread.sleep(80)
+                      refreshFrame()
+                      val g2 = withFrame { grid(it, b) } ?: break
+                      val q = pg
+                      if (q != null && gdiff(q, g2) < 2) stable++ else stable = 0
+                      pg = g2
+                      n++
+                  }
+                  val px = withFrame { pix(it, b[0], b[1], b[2], b[2]) } ?: return
+                  gridLast = pg ?: gc
                   showPreview(px, b[2])
                   val ps = Array(64) { Rec.prep(px, b[2], it / 8, it % 8) }
                   val sl = Rec.startLike(ps)
@@ -1171,20 +1240,27 @@ jobs:
                       tpl = Rec.learn(ps, autoFlip)
                       cur = null; cand = null; candN = 0
                   }
+                  val cn = Rec.colors(ps)
                   var rd: Rd? = null
-                  if (sprites.isNotEmpty()) rd = Rec.recog(ps, Rec.fromSprites(sprites, Rec.colors(ps)))
+                  if (sprites.isNotEmpty()) rd = Rec.recog(ps, builtin(cn))
                   val lt = tpl
                   if (lt != null) { val r2 = Rec.recog(ps, lt); if (rd == null || r2.err < rd.err) rd = r2 }
                   if (rd == null) { sS = "Thiếu bộ quân mẫu. Đợi thế ban đầu (ván mới) để app tự học."; refreshStatus(); return }
                   val a = rd.a
-                  if (!Rec.valid(a)) { sS = "Chưa đọc được bàn cờ (thiếu vua hoặc khung quét lệch). Thử bấm Vùng lại."; refreshStatus(); return }
+                  if (!Rec.valid(a)) {
+                      sS = "Chưa đọc được bàn cờ (thiếu vua hoặc khung quét lệch). Đang thử lại…"
+                      refreshStatus()
+                      if (retries++ < 8) force = true
+                      return
+                  }
+                  retries = 0
                   val pv = cur
                   if (pv != null) {
                       if (pv.contentEquals(a)) { showMoves(); return }
                       if (!Rec.plausible(pv, a)) {
                           val c = cand
                           if (c != null && c.contentEquals(a)) candN++ else { cand = a; candN = 1 }
-                          if (candN < 3) { last = null; showMoves(); return }
+                          if (candN < 2) { force = true; return }
                       }
                   }
                   cand = null; candN = 0
@@ -1211,10 +1287,11 @@ jobs:
 
               private fun loop() {
                   while (alive) {
-                      Thread.sleep(350)
+                      Thread.sleep(120)
                       try { tick() } catch (e: Exception) {
                           sS = "Lỗi quét: " + e.javaClass.simpleName + " " + (e.message ?: "")
                           refreshStatus()
+                          force = true
                           Thread.sleep(1000)
                       }
                   }
@@ -1223,7 +1300,8 @@ jobs:
               override fun onDestroy() {
                   alive = false
                   try { ArrayList(views).forEach { wm.removeView(it) } } catch (e: Exception) {}
-                  eng?.close()
+                  for (e in engs) e?.close()
+                  synchronized(fl) { held?.close(); held = null }
                   vd?.release()
                   proj?.stop()
                   super.onDestroy()
