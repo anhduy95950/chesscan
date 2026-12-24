@@ -1,605 +1,191 @@
 name: Build ChessScan APK
+
 on:
   push:
     branches: ['**']
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
       - name: Android SDK
         run: |
+          set -e
           S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$S" --licenses > /dev/null 2>&1 || true
-          "$S" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
-      - name: Write project
+          yes | "$S" --licenses >/dev/null
+          "$S" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Load project from old version
+        shell: python
         run: |
-          cat > settings.gradle <<'KTEOF'
-          pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "ChessScan"
-          include ':app'
-          KTEOF
-          cat > build.gradle <<'KTEOF'
-          plugins {
-              id 'com.android.application' version '8.5.2' apply false
-              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
-          }
-          KTEOF
-          cat > gradle.properties <<'KTEOF'
-          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          KTEOF
-          mkdir -p app
-          cat > app/build.gradle <<'KTEOF'
-          plugins {
-              id 'com.android.application'
-              id 'org.jetbrains.kotlin.android'
-          }
-          android {
-              namespace 'com.example.chessscan'
-              compileSdk 34
+          import subprocess, pathlib
+
+          def git(*args):
+              return subprocess.run(('git',) + args, capture_output=True, text=True, check=True).stdout
+
+          def script(text, name):
+              lines = text.splitlines()
+              i = next((n for n, line in enumerate(lines) if line.strip() == '- name: ' + name), None)
+              if i is None:
+                  return ''
+              while i < len(lines) and lines[i].strip() != 'run: |':
+                  i += 1
+              if i >= len(lines):
+                  return ''
+              i += 1
+              while i < len(lines) and not lines[i].strip():
+                  i += 1
+              if i >= len(lines):
+                  return ''
+              pad = len(lines[i]) - len(lines[i].lstrip())
+              out = []
+              while i < len(lines) and (not lines[i].strip() or lines[i].startswith(' ' * pad)):
+                  out.append(lines[i][pad:])
+                  i += 1
+              return '\n'.join(out) + '\n'
+
+          old = None
+          for sha in git('log', '--all', '--format=%H').split():
+              files = git('ls-tree', '-r', '--name-only', sha, '.github/workflows').splitlines()
+              for filename in files:
+                  workflow = git('show', sha + ':' + filename)
+                  if 'class CapService' in script(workflow, 'Write project'):
+                      old = workflow
+                      break
+              if old:
+                  break
+
+          if old is None:
+              raise SystemExit('Old workflow containing CapService was not found.')
+
+          pathlib.Path('/tmp/old.yml').write_text(old)
+          for name in ('Write project', 'Piece sprites', 'Get Stockfish'):
+              body = script(old, name)
+              if not body.strip():
+                  raise SystemExit('Missing old workflow step: ' + name)
+              pathlib.Path('/tmp/step.sh').write_text(body)
+              subprocess.run(['bash', '-e', '/tmp/step.sh'], check=True)
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: chessscan-debug-key
+
+      - name: Debug key
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Patch
+        shell: python
+        run: |
+          import pathlib, re
+
+          K = 'app/src/main/java/com/example/chessscan/'
+          CS, REC = K + 'CapService.kt', K + 'Rec.kt'
+
+          def patch(old, new, f=CS):
+              p = pathlib.Path(f)
+              s = p.read_text()
+              if old not in s:
+                  raise SystemExit('Patch target not found: ' + old[:100])
+              p.write_text(s.replace(old, new, 1))
+
+          def block(start, end, new, f=CS):
+              p = pathlib.Path(f)
+              s = p.read_text()
+              if start not in s or end not in s:
+                  raise SystemExit('Block markers not found: ' + start)
+              a = s.index(start)
+              p.write_text(s[:a] + new + s[s.index(end, a):])
+
+          patch('compileSdk 34', '''compileSdk 34
           signingConfigs { debug {
               storeFile file(System.getenv('HOME') + '/.android/debug.keystore')
               storePassword 'android'
               keyAlias 'androiddebugkey'
               keyPassword 'android'
-          } }
-              defaultConfig {
-                  applicationId 'com.example.chessscan'
-                  minSdk 30
-                  targetSdk 34
-                  versionCode 2
-                  versionName '1.1'
-                  ndk { abiFilters 'arm64-v8a' }
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = '17' }
-              packaging {
-                  jniLibs {
-                      useLegacyPackaging = true
-                      pickFirsts += ['lib/arm64-v8a/libstockfish.so']
-                  }
-              }
-          }
-          KTEOF
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'KTEOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <application
-                  android:label="ChessScan"
-                  android:extractNativeLibs="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-                  <service android:name=".CapService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
-              </application>
-          </manifest>
-          KTEOF
-          mkdir -p app/src/main/java/com/example/chessscan
-          cat > app/src/main/java/com/example/chessscan/MainActivity.kt <<'KTEOF'
-          package com.example.chessscan
+          } }''', 'app/build.gradle')
 
-          import android.app.Activity
-          import android.content.Intent
-          import android.media.projection.MediaProjectionConfig
-          import android.media.projection.MediaProjectionManager
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Bundle
-          import android.provider.Settings
-          import android.widget.*
+          # Engine: closing on purpose must not count as a crash.
+          patch('@Volatile var running = true', '@Volatile var running = true\n@Volatile private var closed = false')
+          patch('forEachLine(cb)', 'forEachLine { if (!closed) cb(it) }')
+          patch('cb("__exit__")', 'if (!closed) cb("__exit__")')
+          patch('fun close() {', 'fun close() {\nclosed = true')
 
-          class MainActivity : Activity() {
-              override fun onCreate(b: Bundle?) {
-                  super.onCreate(b)
-                  val col = LinearLayout(this)
-                  col.orientation = LinearLayout.VERTICAL
-                  col.setPadding(56, 120, 56, 56)
-                  val sv = ScrollView(this)
-                  sv.addView(col)
-                  setContentView(sv)
-                  fun text(t: String, sz: Float) {
-                      val v = TextView(this); v.text = t; v.textSize = sz; v.setPadding(0, 24, 0, 16); col.addView(v)
-                  }
-                  text("ChessScan", 30f)
-                  text("Quét bàn cờ trên màn hình theo thời gian thực, Stockfish chỉ nước đi tốt nhất ngay trên bàn cờ.", 15f)
-                  val go = Button(this)
-                  go.text = "Bắt đầu"
-                  go.textSize = 18f
-                  go.setOnClickListener {
-                      if (!Settings.canDrawOverlays(this)) {
-                          Toast.makeText(this, "Bật “Hiển thị trên ứng dụng khác” rồi bấm Bắt đầu lại", Toast.LENGTH_LONG).show()
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                      } else {
-                          val m = getSystemService(MediaProjectionManager::class.java)
-                          startActivityForResult(if (Build.VERSION.SDK_INT >= 34) m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()) else m.createScreenCaptureIntent(), 1)
-                      }
-                  }
-                  col.addView(go)
-                  text("1. Bấm Bắt đầu, cho phép hiển thị trên ứng dụng khác và ghi toàn bộ màn hình.\n2. Mở bàn cờ. Bảng điều khiển nhỏ hiện ra, kéo dòng chữ trên cùng để dời.\n3. Bấm Vùng, kéo 4 góc cho khung xanh khớp bàn cờ, bấm OK.\n4. App tự nhận diện bộ quân và quét nhanh liên tục.\n5. Bấm Ẩn để thu bảng thành ô tròn, chạm ô tròn để mở lại.", 14f)
-              }
+          # Fix java.lang.Process / android.os.Process collision.
+          # Runtime.exec() returns java.lang.Process (has destroy()).
+          # Android Process is used only for static OS utility methods.
+          cs_path = pathlib.Path(CS)
+          cs_src = cs_path.read_text()
 
-              override fun onActivityResult(rq: Int, rc: Int, d: Intent?) {
-                  if (rq == 1 && rc == RESULT_OK && d != null) {
-                      startForegroundService(Intent(this, CapService::class.java).putExtra("rc", rc).putExtra("d", d))
-                      moveTaskToBack(true)
-                  }
-              }
-          }
-          KTEOF
-          cat > app/src/main/java/com/example/chessscan/Rec.kt <<'KTEOF'
-          package com.example.chessscan
+          # Remove direct imports of android.os.Process so they cannot shadow
+          # java.lang.Process. Keep any Android Process calls through an alias.
+          cs_src = re.sub(
+              r"(?m)^\s*import\s+android\.os\.Process(?:\s+as\s+\w+)?\s*$\n?",
+              "",
+              cs_src
+          )
 
-          import kotlin.math.abs
-          import kotlin.math.max
-          import kotlin.math.min
+          # Fully-qualified and unqualified Android static calls.
+          cs_src = re.sub(r"\bandroid\.os\.Process(?=\.)", "AndroidProcess", cs_src)
+          cs_src = re.sub(r"(?<![\w.])Process(?=\.)", "AndroidProcess", cs_src)
 
-          class Prep(val d: FloatArray, val bg: FloatArray, val m: BooleanArray, val f: Float, val p: Int)
-          class Rd(val a: CharArray, val conf: Float, val err: Float)
+          # Any remaining fully-qualified or bare Process type is the Java
+          # process returned by Runtime.exec(), so destroy()/waitFor() exist.
+          cs_src = re.sub(r"\bandroid\.os\.Process\b", "java.lang.Process", cs_src)
+          cs_src = re.sub(r"(?<![\w.])Process\b", "java.lang.Process", cs_src)
 
-          object Rec {
-              const val N = 24
-              const val SYM = "PNBRQKpnbrqk"
-              const val INS = 0.2f
+          # Add one explicit alias import for the Android static API.
+          alias_import = "import android.os.Process as AndroidProcess"
+          if alias_import not in cs_src:
+              package_match = re.search(r"(?m)^package\s+[^\n]+\n", cs_src)
+              if not package_match:
+                  raise SystemExit("CapService.kt has no package declaration")
+              pos = package_match.end()
+              cs_src = cs_src[:pos] + "\n" + alias_import + "\n" + cs_src[pos:]
 
-              fun start(flip: Boolean): CharArray {
-                  val a = ("rnbqkbnrpppppppp" + " ".repeat(32) + "PPPPPPPPRNBQKBNR").toCharArray()
-                  if (flip) a.reverse()
-                  return a
-              }
+          cs_path.write_text(cs_src)
+          print("Process type normalization applied to CapService.kt")
 
-              fun prep(px: IntArray, s: Int, r: Int, c: Int): Prep {
-                  val q = s / 8f
-                  val x0 = c * q + q * INS
-                  val y0 = r * q + q * INS
-                  val w = q * (1 - 2 * INS)
-                  val d = FloatArray(N * N * 3)
-                  for (ty in 0 until N) for (tx in 0 until N) {
-                      val xa = (x0 + tx * w / N).toInt()
-                      val xb = max(xa + 1, (x0 + (tx + 1) * w / N).toInt())
-                      val ya = (y0 + ty * w / N).toInt()
-                      val yb = max(ya + 1, (y0 + (ty + 1) * w / N).toInt())
-                      var sr = 0f; var sg = 0f; var sb = 0f; var cnt = 0
-                      for (y in ya until min(yb, s)) for (x in xa until min(xb, s)) {
-                          val v = px[y * s + x]
-                          sr += (v shr 16) and 255; sg += (v shr 8) and 255; sb += v and 255; cnt++
-                      }
-                      if (cnt == 0) cnt = 1
-                      val k = (ty * N + tx) * 3
-                      d[k] = sr / cnt; d[k + 1] = sg / cnt; d[k + 2] = sb / cnt
-                  }
-                  return finish(d, r, c)
-              }
+          # Speed / recognition tuning.
+          patch('PixelFormat.RGBA_8888, 2)', 'PixelFormat.RGBA_8888, 4)')
+          patch('Thread.sleep(45)', 'Thread.sleep(12)')
+          patch('Thread.sleep(35)', 'Thread.sleep(22)')
+          patch('gdiff(pg, g2) < 2', 'gdiff(pg, g2) < 3')
+          patch('(cx + (if ((k and 1) == 0) 0.25f else 0.75f)) * b[2] / 48f', '(cx / 6 + .2f + (cx % 6 + (if ((k and 1) == 0) .25f else .75f)) / 10f) * b[2] / 8f')
+          patch('(cy + (if ((k and 2) == 0) 0.25f else 0.75f)) * b[2] / 48f', '(cy / 6 + .2f + (cy % 6 + (if ((k and 2) == 0) .25f else .75f)) / 10f) * b[2] / 8f')
+          patch('retries = 0; force = false', 'retries = 0; force = true')
+          patch('(sp.getInt("thr", 0) + 1).coerceIn(1, 2)', '(sp.getInt("thr", 1) + 1).coerceIn(1, 4)')
+          patch('"thr", 1, 0,', '"thr", 3, 1,')
+          patch('Hash value 8', 'Hash value 32')
 
-              fun finish(d: FloatArray, r: Int, c: Int): Prep {
-                  val bg = FloatArray(3)
-                  for (ch in 0..2) {
-                      val v = ArrayList<Float>(36)
-                      for ((ox, oy) in listOf(0 to 0, N - 3 to 0, 0 to N - 3, N - 3 to N - 3))
-                          for (y in 0..2) for (x in 0..2) v.add(d[((oy + y) * N + ox + x) * 3 + ch])
-                      v.sort()
-                      bg[ch] = v[18]
-                  }
-                  val m = BooleanArray(N * N)
-                  for (y in 0 until N) {
-                      var lo = -1; var hi = -1
-                      for (x in 0 until N) {
-                          val k = (y * N + x) * 3
-                          if (abs(d[k] - bg[0]) + abs(d[k + 1] - bg[1]) + abs(d[k + 2] - bg[2]) > 80) { if (lo < 0) lo = x; hi = x }
-                      }
-                      if (lo >= 0) for (x in lo..hi) { m[y * N + x] = true }
-                  }
-                  var mid = 0
-                  for (y in 6..17) for (x in 6..17) if (m[y * N + x]) mid++
-                  return Prep(d, bg, m, mid / 144f, (r + c) and 1)
-              }
-
-              fun rend(P: Prep, cn: FloatArray): FloatArray {
-                  val o = FloatArray(N * N * 3)
-                  for (i in 0 until N * N) for (ch in 0..2) o[i * 3 + ch] = if (P.m[i]) P.d[i * 3 + ch] else cn[ch]
-                  return o
-              }
-
-              fun lum(P: Prep): Float {
-                  var s = 0f
-                  var n = 0
-                  for (i in 0 until N * N) if (P.m[i]) { s += P.d[i * 3] * .3f + P.d[i * 3 + 1] * .6f + P.d[i * 3 + 2] * .1f; n++ }
-                  return if (n == 0) 0f else s / n
-              }
-
-              fun startLike(ps: Array<Prep>): Int {
-                  for (i in 0 until 64) {
-                      val full = i < 16 || i >= 48
-                      if (full != (ps[i].f >= .2f)) return 0
-                  }
-                  val l = FloatArray(64) { lum(ps[it]) }
-                  val top = (0 until 16).map { l[it] }
-                  val bot = (48 until 64).map { l[it] }
-                  val mt = top.average().toFloat()
-                  val mb = bot.average().toFloat()
-                  if (abs(mt - mb) < 40f) return 0
-                  val mid = (mt + mb) / 2
-                  val bad = if (mt < mb) top.any { it > mid } || bot.any { it < mid } else top.any { it < mid } || bot.any { it > mid }
-                  if (bad) return 0
-                  return if (mb > mt) 1 else 2
-              }
-
-              fun learn(ps: Array<Prep>, flip: Boolean): HashMap<String, FloatArray> {
-                  val st = start(flip)
-                  val cn = Array(2) { FloatArray(3) }
-                  val k = IntArray(2)
-                  for (i in 0 until 64) if (st[i] == ' ') { for (ch in 0..2) cn[ps[i].p][ch] += ps[i].bg[ch]; k[ps[i].p]++ }
-                  for (p in 0..1) for (ch in 0..2) { val row = cn[p]; row[ch] = row[ch] / k[p].toFloat() }
-                  val acc = HashMap<String, FloatArray>()
-                  val cnt = HashMap<String, Int>()
-                  for (i in 0 until 64) if (st[i] != ' ') {
-                      val key = "" + st[i] + ps[i].p
-                      val o = rend(ps[i], cn[ps[i].p])
-                      val a = acc.getOrPut(key) { FloatArray(o.size) }
-                      for (j in o.indices) a[j] += o[j]
-                      cnt[key] = (cnt[key] ?: 0) + 1
-                  }
-                  val t = HashMap<String, FloatArray>()
-                  for ((key, a) in acc) { val n = cnt[key]!!; t[key] = FloatArray(a.size) { a[it] / n } }
-                  for (sy in SYM) for (p in 0..1) {
-                      val key = "" + sy + p
-                      if (t[key] == null) {
-                          val o = t["" + sy + (1 - p)]!!
-                          val z = cn[1 - p]
-                          t[key] = FloatArray(o.size) { j ->
-                              val i = j / 3
-                              val fg = abs(o[i * 3] - z[0]) + abs(o[i * 3 + 1] - z[1]) + abs(o[i * 3 + 2] - z[2]) > 20
-                              if (fg) o[j] else cn[p][j % 3]
-                          }
-                      }
-                  }
-                  t["cn0"] = cn[0]; t["cn1"] = cn[1]
-                  return t
-              }
-
-              fun err(o: FloatArray, t: FloatArray): Float {
-                  var best = Float.MAX_VALUE
-                  for (dy in -1..1) for (dx in -1..1) {
-                      var e = 0f
-                      var n = 0
-                      for (y in max(0, dy) until min(N, N + dy)) for (x in max(0, dx) until min(N, N + dx)) {
-                          val i = (y * N + x) * 3
-                          val j = ((y - dy) * N + (x - dx)) * 3
-                          val z0 = o[i] - t[j]; val z1 = o[i + 1] - t[j + 1]; val z2 = o[i + 2] - t[j + 2]
-                          e += z0 * z0 + z1 * z1 + z2 * z2
-                          n++
-                      }
-                      val v = e / n
-                      if (v < best) best = v
-                  }
-                  return best
-              }
-
-              fun fit(g: IntArray, W: Int, H: Int, bx: Int, by: Int, bs: Int): IntArray {
-                  val m = (bs * 0.04f).toInt()
-                  val xa = max(0, bx - m)
-                  val xb = min(W - 3, bx + bs + m)
-                  val ya = max(0, by - m)
-                  val yb = min(H - 3, by + bs + m)
-                  val ce = FloatArray(W)
-                  val re = FloatArray(H)
-                  for (y in ya..yb) for (x in xa..xb) {
-                      val v = g[y * W + x]
-                      ce[x] += abs(g[y * W + x + 1] - v).toFloat()
-                      re[y] += abs(g[(y + 1) * W + x] - v).toFloat()
-                  }
-                  fun one(e: FloatArray, a0: Int): FloatArray {
-                      val span = (bs * 0.03f).toInt()
-                      var bestV = -1f
-                      var ba = a0.toFloat()
-                      var bq = bs / 8f
-                      for (da in -span..span) {
-                          var k = -30
-                          while (k <= 30) {
-                              val q = bs / 8f + k * 0.1f
-                              var sum = 0f
-                              for (i in 0..8) {
-                                  val pp = a0 + da + Math.round(i * q)
-                                  if (pp < 1 || pp >= e.size - 1) { sum = -1f; break }
-                                  sum += max(e[pp - 1], max(e[pp], e[pp + 1]))
-                              }
-                              if (sum > bestV) { bestV = sum; ba = (a0 + da).toFloat(); bq = q }
-                              k++
-                          }
-                      }
-                      return floatArrayOf(ba, bq)
-                  }
-                  val fx = one(ce, bx)
-                  val fy = one(re, by)
-                  return intArrayOf(Math.round(fx[0]), Math.round(fy[0]), Math.round(8 * (fx[1] + fy[1]) / 2))
-              }
-
-              fun err0(o: FloatArray, t: FloatArray): Float {
-                  var e = 0f
-                  for (j in o.indices) { val z = o[j] - t[j]; e += z * z }
-                  return e / (N * N)
-              }
-
-              fun recog(ps: Array<Prep>, t: HashMap<String, FloatArray>): Rd {
-                  val out = CharArray(64) { ' ' }
-                  var good = 0
-                  var occ = 0
-                  var sum = 0f
-                  val e0 = FloatArray(SYM.length)
-                  val tt = arrayOfNulls<FloatArray>(SYM.length)
-                  for (i in 0 until 64) {
-                      val P = ps[i]
-                      if (P.f < .2f) continue
-                      val o = rend(P, t["cn" + P.p]!!)
-                      for (j in SYM.indices) {
-                          val tm = t["" + SYM[j] + P.p]
-                          tt[j] = tm
-                          e0[j] = if (tm == null) Float.MAX_VALUE else err0(o, tm)
-                      }
-                      var mn = Float.MAX_VALUE
-                      var mn2 = Float.MAX_VALUE
-                      var b = ' '
-                      val order = SYM.indices.sortedBy { e0[it] }
-                      for (r in 0 until 2) {
-                          val j = order[r]
-                          val tm = tt[j] ?: continue
-                          val e = err(o, tm)
-                          if (e < mn) { mn2 = mn; mn = e; b = SYM[j] } else if (e < mn2) mn2 = e
-                      }
-                      out[i] = b; occ++; sum += mn
-                      if (mn < .6f * mn2) good++
-                  }
-                  return Rd(out, if (occ == 0) 0f else good.toFloat() / occ, if (occ == 0) Float.MAX_VALUE else sum / occ)
-              }
-
-              fun colors(ps: Array<Prep>): Array<FloatArray> {
-                  val cn = Array(2) { FloatArray(3) }
-                  for (p in 0..1) for (ch in 0..2) {
-                      val v = ArrayList<Float>()
-                      for (i in 0 until 64) if (ps[i].p == p) v.add(ps[i].bg[ch])
-                      v.sort()
-                      cn[p][ch] = v[v.size / 2]
-                  }
-                  return cn
-              }
-
-              fun sprite(px: IntArray, w: Int, h: Int): IntArray {
-                  val o = IntArray(N * N)
-                  for (ty in 0 until N) for (tx in 0 until N) {
-                      val xa = ((INS + (1 - 2 * INS) * tx / N) * w).toInt()
-                      val xb = max(xa + 1, ((INS + (1 - 2 * INS) * (tx + 1) / N) * w).toInt())
-                      val ya = ((INS + (1 - 2 * INS) * ty / N) * h).toInt()
-                      val yb = max(ya + 1, ((INS + (1 - 2 * INS) * (ty + 1) / N) * h).toInt())
-                      var sa = 0f; var sr = 0f; var sg = 0f; var sb = 0f; var n = 0
-                      for (y in ya until min(yb, h)) for (x in xa until min(xb, w)) {
-                          val v = px[y * w + x]
-                          val al = ((v shr 24) and 255).toFloat()
-                          sa += al; sr += ((v shr 16) and 255) * al; sg += ((v shr 8) and 255) * al; sb += (v and 255) * al; n++
-                      }
-                      if (sa > 0f) { sr /= sa; sg /= sa; sb /= sa }
-                      val al = if (n == 0) 0 else (sa / n).toInt()
-                      o[ty * N + tx] = (al shl 24) or (sr.toInt() shl 16) or (sg.toInt() shl 8) or sb.toInt()
-                  }
-                  return o
-              }
-
-              fun fromSprites(sp: Map<Char, IntArray>, cn: Array<FloatArray>): HashMap<String, FloatArray> {
-                  val t = HashMap<String, FloatArray>()
-                  for ((sy, px) in sp) for (p in 0..1) {
-                      val d = FloatArray(N * N * 3)
-                      for (i in 0 until N * N) {
-                          val v = px[i]
-                          val al = ((v shr 24) and 255) / 255f
-                          d[i * 3] = ((v shr 16) and 255) * al + cn[p][0] * (1 - al)
-                          d[i * 3 + 1] = ((v shr 8) and 255) * al + cn[p][1] * (1 - al)
-                          d[i * 3 + 2] = (v and 255) * al + cn[p][2] * (1 - al)
-                      }
-                      t["" + sy + p] = rend(finish(d, 0, p), cn[p])
-                  }
-                  t["cn0"] = cn[0]; t["cn1"] = cn[1]
-                  return t
-              }
-
-              private val KN = arrayOf(intArrayOf(-2, -1), intArrayOf(-2, 1), intArrayOf(-1, -2), intArrayOf(-1, 2), intArrayOf(1, -2), intArrayOf(1, 2), intArrayOf(2, -1), intArrayOf(2, 1))
-              private val DR = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1), intArrayOf(-1, -1), intArrayOf(-1, 1), intArrayOf(1, -1), intArrayOf(1, 1))
-
-              fun attacked(b: CharArray, sq: Int, byWhite: Boolean): Boolean {
-                  val r = sq / 8
-                  val c = sq % 8
-                  fun at(rr: Int, cc: Int): Char = if (rr in 0..7 && cc in 0..7) b[rr * 8 + cc] else ' '
-                  val pw = if (byWhite) 'P' else 'p'
-                  val kn = if (byWhite) 'N' else 'n'
-                  val kg = if (byWhite) 'K' else 'k'
-                  val qn = if (byWhite) 'Q' else 'q'
-                  val bs = if (byWhite) 'B' else 'b'
-                  val rk = if (byWhite) 'R' else 'r'
-                  val pr = if (byWhite) r + 1 else r - 1
-                  if (at(pr, c - 1) == pw || at(pr, c + 1) == pw) return true
-                  for (k in KN) if (at(r + k[0], c + k[1]) == kn) return true
-                  for (dr in -1..1) for (dc in -1..1) if ((dr != 0 || dc != 0) && at(r + dr, c + dc) == kg) return true
-                  for (dd in DR) {
-                      var rr = r + dd[0]
-                      var cc = c + dd[1]
-                      while (rr in 0..7 && cc in 0..7) {
-                          val x = b[rr * 8 + cc]
-                          if (x != ' ') {
-                              val diag = dd[0] != 0 && dd[1] != 0
-                              if (x == qn || (diag && x == bs) || (!diag && x == rk)) return true
-                              break
-                          }
-                          rr += dd[0]; cc += dd[1]
-                      }
-                  }
-                  return false
-              }
-
-              fun legal(cur: CharArray, flip: Boolean, white: Boolean): Boolean {
-                  val a = if (flip) cur.reversedArray() else cur
-                  val k = a.indexOf(if (white) 'k' else 'K')
-                  return k >= 0 && !attacked(a, k, white)
-              }
-
-              fun mover(p: CharArray?, c: CharArray): Boolean? {
-                  if (p == null) return null
-                  var w = false; var b = false
-                  for (i in 0 until 64) if (c[i] != ' ' && c[i] != p[i]) { if (c[i].isUpperCase()) w = true else b = true }
-                  return if (w && !b) true else if (b && !w) false else null
-              }
-
-              fun valid(a: CharArray): Boolean {
-              if ((0..7).any { a[it] == 'P' || a[it] == 'p' || a[56 + it] == 'P' || a[56 + it] == 'p' }) return false
-              return listOf("KQRBNP", "kqrbnp").all { s ->
-                  val n = IntArray(6) { i -> a.count { it == s[i] } }
-                  n[0] == 1 && n[5] <= 8 && max(0, n[1] - 1) + max(0, n[2] - 2) + max(0, n[3] - 2) + max(0, n[4] - 2) <= 8 - n[5]
-              }
-          }
-
-          fun plausible(p: CharArray, a: CharArray): Boolean {
-                  var n = 0; var arr = 0; var dep = 0; var w = 0; var b = 0
-                  for (i in 0 until 64) if (p[i] != a[i]) {
-                      n++
-                      if (a[i] == ' ') dep++ else { arr++; if (a[i].isUpperCase()) w++ else b++ }
-                  }
-                  return n in 2..4 && arr in 1..2 && dep >= 1 && (w == 0 || b == 0)
-              }
-
-              fun wbScore(a: CharArray): Float? {
-                  var sw = 0f; var nw = 0; var sb = 0f; var nb = 0
-                  for (i in 0 until 64) {
-                      val c = a[i]
-                      if (c == ' ') continue
-                      if (c.isUpperCase()) { sw += i / 8; nw++ } else { sb += i / 8; nb++ }
-                  }
-                  if (nw == 0 || nb == 0) return null
-                  return sw / nw - sb / nb
-              }
-
-              fun fen(cur: CharArray, flip: Boolean, white: Boolean): String {
-                  val a = if (flip) cur.reversedArray() else cur
-                  val sb = StringBuilder()
-                  for (r in 0..7) {
-                      var n = 0
-                      for (c in 0..7) { val ch = a[r * 8 + c]; if (ch == ' ') n++ else { if (n > 0) sb.append(n); n = 0; sb.append(ch) } }
-                      if (n > 0) sb.append(n)
-                      if (r < 7) sb.append('/')
-                  }
-                  var cs = ""
-                  if (a[60] == 'K') { if (a[63] == 'R') cs += "K"; if (a[56] == 'R') cs += "Q" }
-                  if (a[4] == 'k') { if (a[7] == 'r') cs += "k"; if (a[0] == 'r') cs += "q" }
-                  return "$sb ${if (white) "w" else "b"} ${if (cs.isEmpty()) "-" else cs} - 0 1"
-              }
-
-              fun idx(sq: String, flip: Boolean): Int {
-                  val f = sq[0] - 'a'; val r = sq[1] - '1'
-                  return if (flip) r * 8 + (7 - f) else (7 - r) * 8 + f
-              }
-          }
-          KTEOF
-          cat > app/src/main/java/com/example/chessscan/CapService.kt <<'KTEOF'
-          package com.example.chessscan
-
-          import android.os.Process as AndroidProcess
-
-          import android.app.*
-          import android.content.*
-          import android.content.pm.ServiceInfo
-          import android.graphics.*
-          import android.graphics.drawable.GradientDrawable
-          import android.hardware.display.DisplayManager
-          import android.hardware.display.VirtualDisplay
-          import android.media.Image
-          import android.media.ImageReader
-          import android.media.projection.MediaProjection
-          import android.media.projection.MediaProjectionManager
-          import android.os.*
-          import android.view.*
-          import android.widget.*
-          import java.io.*
-          import java.util.concurrent.atomic.AtomicInteger
-          import kotlin.concurrent.thread
-          import kotlin.math.*
-
-          const val NF = 8
-          const val NT = 16
-          const val LS = 256
-          const val NL = 512
-          val COLS = intArrayOf(0xCCF5A623.toInt(), 0xCC00C853.toInt(), 0xCCFF3B30.toInt(), 0xCC2979FF.toInt(), 0xCCAA00FF.toInt())
-
-          fun gray(v: Int) = (((v shr 16) and 255) * 3 + ((v shr 8) and 255) * 6 + (v and 255)) / 10
-
-          fun pix(im: Image, x0: Int, y0: Int, w: Int, h: Int): IntArray {
-              val pl = im.planes[0]
-              val b = pl.buffer
-              val rs = pl.rowStride
-              val o = IntArray(w * h)
-              val row = ByteArray(w * 4)
-              for (y in 0 until h) {
-                  b.position((y0 + y) * rs + x0 * 4)
-                  b.get(row)
-                  for (x in 0 until w) o[y * w + x] = (255 shl 24) or ((row[x * 4].toInt() and 255) shl 16) or ((row[x * 4 + 1].toInt() and 255) shl 8) or (row[x * 4 + 2].toInt() and 255)
-              }
-              return o
-          }
-
-          fun drawArrow(cv: Canvas, p: Paint, ox: Float, oy: Float, q: Float, m: IntArray, col: Int) {
-              val x1 = ox + (m[0] % 8 + .5f) * q
-              val y1 = oy + (m[0] / 8 + .5f) * q
-              val x2 = ox + (m[1] % 8 + .5f) * q
-              val y2 = oy + (m[1] / 8 + .5f) * q
-              val a = atan2(y2 - y1, x2 - x1)
-              val ca = cos(a); val sa = sin(a); val h = q * .45f; val w = q * .26f
-              p.color = col; p.strokeWidth = q * .15f; p.strokeCap = Paint.Cap.ROUND; p.style = Paint.Style.STROKE
-              cv.drawLine(x1, y1, x2 - ca * h * .7f, y2 - sa * h * .7f, p)
-              p.style = Paint.Style.FILL
-              val t = Path()
-              t.moveTo(x2, y2)
-              t.lineTo(x2 - ca * h + sa * w, y2 - sa * h - ca * w)
-              t.lineTo(x2 - ca * h - sa * w, y2 - sa * h + ca * w)
-              t.close()
-              cv.drawPath(t, p)
-          }
-
-          class ArrowView(c: Context) : View(c) {
-              var box: IntArray? = null
-              var mv = arrayOfNulls<IntArray>(2)
-              var col = intArrayOf(COLS[3], COLS[2])
-              var frame = true
-              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-              override fun onDraw(cv: Canvas) {
-                  val b = box ?: return
-                  if (frame) {
-                      val g = 10f
-                      p.style = Paint.Style.STROKE; p.strokeWidth = 3f; p.color = 0xAA00E676.toInt()
-                      cv.drawRect(b[0] - g, b[1] - g, b[0] + b[2] + g, b[1] + b[2] + g, p)
-                  }
-                  val q = b[2] / 8f
+          # Draw both the engine arrow and outlined source/destination squares.
+          # drawArrow is the original helper already present in CapService.kt.
+          patch('for (k in 0..1) { val m = mv[k]; if (m != null) drawArrow(cv, p, b[0].toFloat(), b[1].toFloat(), b[2] / 8f, m, col[k]) }', r'''val q = b[2] / 8f
           for (k in 0..1) {
               val m = mv[k] ?: continue
               // Keep the clear directional arrow.
@@ -616,583 +202,15 @@ jobs:
                   val y = b[1] + (m[j] / 8) * q
                   cv.drawRect(x + o, y + o, x + q - o, y + q - o, p)
               }
-          }
-              }
-          }
+          }''')
 
-          class MiniBoard(c: Context) : View(c) {
-              var d = CharArray(64) { ' ' }
-              var mv = arrayOfNulls<IntArray>(2)
-              var col = intArrayOf(COLS[3], COLS[2])
-              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-              override fun onDraw(cv: Canvas) {
-                  val q = width / 8f
-                  p.textAlign = Paint.Align.CENTER
-                  p.textSize = q * .85f
-                  for (i in 0 until 64) {
-                      val x = (i % 8) * q
-                      val y = (i / 8) * q
-                      p.style = Paint.Style.FILL
-                      p.color = if (((i / 8 + i % 8) and 1) == 0) 0xFFEADFC8.toInt() else 0xFF8C9D78.toInt()
-                      cv.drawRect(x, y, x + q, y + q, p)
-                      val ch = d[i]
-                      if (ch != ' ') {
-                          val g = when (ch.uppercaseChar()) { 'K' -> "♚"; 'Q' -> "♛"; 'R' -> "♜"; 'B' -> "♝"; 'N' -> "♞"; else -> "♟" } + "\uFE0E"
-                          val base = y + q * .78f
-                          p.style = Paint.Style.STROKE; p.strokeWidth = q * .07f
-                          p.color = if (ch.isUpperCase()) Color.BLACK else Color.WHITE
-                          cv.drawText(g, x + q / 2, base, p)
-                          p.style = Paint.Style.FILL
-                          p.color = if (ch.isUpperCase()) Color.WHITE else Color.BLACK
-                          cv.drawText(g, x + q / 2, base, p)
-                      }
-                  }
-                  for (k in 0..1) { val m = mv[k]; if (m != null) drawArrow(cv, p, 0f, 0f, q, m, col[k]) }
-              }
-          }
+          patch('sl == 0) {', 'sl == 0 && (pv == null || !Rec.plausible(pv, a))) {')
+          patch('go(a)', 'go(a, if (mv == true) 1 else 0)')
+          patch('private fun startEngine() {', '@Synchronized private fun startEngine() {\nready = false; busy = false; since = SystemClock.elapsedRealtime()')
+          patch('try { tick() }', 'try { watchdog(); tick() }')
 
-          class PreviewView(c: Context) : View(c) {
-              var bmp: Bitmap? = null
-              override fun onDraw(cv: Canvas) {
-                  val b = bmp ?: return
-                  cv.drawBitmap(b, null, Rect(0, 0, width, height), null)
-              }
-          }
-
-          class RegionView(c: Context, var fx: Float, var fy: Float, var fs: Float, val sw: Float, val sh: Float) : View(c) {
-              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-              private var mode = 0
-              private var lx = 0f
-              private var ly = 0f
-              override fun onDraw(cv: Canvas) {
-                  p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = 0xFF00E676.toInt()
-                  cv.drawRect(fx, fy, fx + fs, fy + fs, p)
-                  p.strokeWidth = 1.5f; p.color = 0x99FFFFFF.toInt()
-                  for (i in 1..7) {
-                      cv.drawLine(fx + i * fs / 8, fy, fx + i * fs / 8, fy + fs, p)
-                      cv.drawLine(fx, fy + i * fs / 8, fx + fs, fy + i * fs / 8, p)
-                  }
-                  p.style = Paint.Style.FILL
-                  for (k in 0..3) {
-                      val cx = fx + (k % 2) * fs
-                      val cy = fy + (k / 2) * fs
-                      p.color = 0xFF00E676.toInt(); cv.drawCircle(cx, cy, 26f, p)
-                      p.color = Color.WHITE; cv.drawCircle(cx, cy, 10f, p)
-                  }
-              }
-              override fun onTouchEvent(e: MotionEvent): Boolean {
-                  when (e.action) {
-                      MotionEvent.ACTION_DOWN -> {
-                          mode = 0
-                          for (k in 0..3) if (hypot(e.x - (fx + (k % 2) * fs), e.y - (fy + (k / 2) * fs)) < 70f) mode = k + 1
-                          if (mode == 0 && e.x >= fx && e.x <= fx + fs && e.y >= fy && e.y <= fy + fs) mode = 5
-                          lx = e.x; ly = e.y
-                      }
-                      MotionEvent.ACTION_MOVE -> {
-                          if (mode == 5) {
-                              fx = (fx + e.x - lx).coerceIn(0f, sw - fs)
-                              fy = (fy + e.y - ly).coerceIn(0f, sh - fs)
-                          } else if (mode in 1..4) {
-                              val right = mode % 2 == 0
-                              val bottom = mode > 2
-                              val ox = if (right) fx else fx + fs
-                              val oy = if (bottom) fy else fy + fs
-                              val ns = max(max(abs(e.x - ox), abs(e.y - oy)), 150f)
-                              val nx = if (right) ox else ox - ns
-                              val ny = if (bottom) oy else oy - ns
-                              if (nx >= 0 && ny >= 0 && nx + ns <= sw && ny + ns <= sh) { fx = nx; fy = ny; fs = ns }
-                          }
-                          lx = e.x; ly = e.y
-                          invalidate()
-                      }
-                  }
-                  return true
-              }
-          }
-
-          class Engine(path: String, workDir: File, val cb: (String) -> Unit) {
-              private val pr: java.lang.Process
-              private val w: BufferedWriter
-              @Volatile var running = true
-          @Volatile private var closed = false
-              init {
-                  val pb = ProcessBuilder(path)
-                  pb.directory(workDir)
-                  pb.redirectErrorStream(true)
-                  pr = pb.start()
-                  w = pr.outputStream.bufferedWriter()
-                  thread(isDaemon = true) {
-                      try {
-                          pr.inputStream.bufferedReader().forEachLine { if (!closed) cb(it) }
-                      } catch (_: Exception) {}
-                      running = false
-                      if (!closed) cb("__exit__")
-                  }
-              }
-              @Synchronized fun send(s: String) {
-                  if (!running) return
-                  try { w.write(s + "\n"); w.flush() } catch (_: Exception) { running = false }
-              }
-              fun close() {
-          closed = true
-                  running = false
-                  try { w.write("quit\n"); w.flush() } catch (_: Exception) {}
-                  try { pr.destroy() } catch (_: Exception) {}
-              }
-          }
-
-          class CapService : Service() {
-              private val ui = Handler(Looper.getMainLooper())
-              private lateinit var wm: WindowManager
-              private lateinit var sp: SharedPreferences
-              private lateinit var reader: ImageReader
-              private lateinit var arrow: ArrowView
-              private lateinit var status: TextView
-              private lateinit var mini: MiniBoard
-              private lateinit var prev: PreviewView
-              private lateinit var miniRow: LinearLayout
-              private lateinit var bar: LinearLayout
-              private lateinit var barLp: WindowManager.LayoutParams
-              private lateinit var bubble: TextView
-              private var settings: View? = null
-              private var proj: MediaProjection? = null
-              private var vd: VirtualDisplay? = null
-              private var eng: Engine? = null
-              private var engRestarts = 0
-              private var sprites: Map<Char, IntArray> = HashMap()
-              private var W = 0
-              private var H = 0
-              private var dp = 1f
-              @Volatile private var alive = true
-              @Volatile private var paused = false
-              @Volatile private var resetNow = false
-              @Volatile private var box: IntArray? = null
-              @Volatile private var tpl: HashMap<String, FloatArray>? = null
-              @Volatile private var autoFlip = false
-              @Volatile private var cur: CharArray? = null
-              @Volatile private var force = false
-              private var retries = 0
-              private var held: Image? = null
-              private val fl = Any()
-              private var gridLast: IntArray? = null
-              private var spCn: Array<FloatArray>? = null
-              private var spT: HashMap<String, FloatArray>? = null
-
-              // Hàng đợi 1 engine lần lượt tính Trắng (0) rồi Đen (1) để không ngốn RAM/CPU
-              private val qFens = arrayOf("", "")
-              private var activeSide = -1
-              private val searchGen = AtomicInteger(0)
-              private var activeGen = 0
-
-              @Volatile private var eS = "Stockfish: đang khởi động…"
-              @Volatile private var sS = "Bấm Vùng để khoanh bàn cờ."
-              @Volatile private var mS = ""
-              private var cmp = ""
-              private var cand: CharArray? = null
-              private var candN = 0
-              private val bm = arrayOf("", "")
-              private val scs = arrayOf("", "")
-              private val views = ArrayList<View>()
-
-              override fun onBind(i: Intent?): IBinder? = null
-
-              private fun d(v: Int) = (v * dp).toInt()
-              private fun flip(): Boolean { val m = sp.getInt("orient", 0); return if (m == 1) false else if (m == 2) true else autoFlip }
-              private fun refreshStatus() {
-                  val t = eS + "\n" + sS + (if (mS.isNotEmpty()) "\n" + mS else "")
-                  ui.post { status.text = t }
-              }
-              private fun lp(w: Int, h: Int, f: Int): WindowManager.LayoutParams {
-                  val l = WindowManager.LayoutParams(w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, f, PixelFormat.TRANSLUCENT)
-                  l.layoutInDisplayCutoutMode = 1
-                  return l
-              }
-              private fun add(v: View, l: WindowManager.LayoutParams) { wm.addView(v, l); views.add(v) }
-              private fun drop(v: View) { try { wm.removeView(v) } catch (_: Exception) {}; views.remove(v) }
-              private fun btn(t: String, f: () -> Unit): Button {
-                  val b = Button(this)
-                  b.text = t; b.textSize = 12f; b.isAllCaps = false
-                  b.minWidth = 0; b.minimumWidth = 0; b.minHeight = 0; b.minimumHeight = 0
-                  b.setPadding(d(10), d(8), d(10), d(8))
-                  b.setOnClickListener { f() }
-                  return b
-              }
-
-              private fun engOpts() {
-                  val e = eng ?: return
-                  val threads = (sp.getInt("thr", 1) + 1).coerceIn(1, 4)
-                  e.send("setoption name Skill Level value " + sp.getInt("skill", 20))
-                  e.send("setoption name Threads value $threads")
-                  e.send("setoption name Hash value 32")
-              }
-
-              @Synchronized private fun startEngine() {
-          ready = false; busy = false; since = SystemClock.elapsedRealtime()
-                  eng?.close()
-                  eng = null
-                  try {
-                      val soFile = File(applicationInfo.nativeLibraryDir, "libstockfish.so")
-                      if (!soFile.exists()) {
-                          eS = "Không tìm thấy libstockfish.so"
-                          refreshStatus()
-                          return
-                      }
-                      val e = Engine(soFile.absolutePath, filesDir) { onLine(it) }
-                      eng = e
-                      e.send("uci")
-                      engOpts()
-                      e.send("isready")
-                  } catch (ex: Exception) {
-                      eS = "Stockfish lỗi: " + (ex.message ?: ex.javaClass.simpleName)
-                      refreshStatus()
-                  }
-              }
-
-              private fun loadSprites() {
-                  val m = HashMap<Char, IntArray>()
-                  for (c in "wb") for (t in "KQRBNP") {
-                      try {
-                          val bmp = BitmapFactory.decodeStream(assets.open("pieces/$c$t.png")) ?: continue
-                          val px = IntArray(bmp.width * bmp.height)
-                          bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                          m[if (c == 'w') t else t.lowercaseChar()] = Rec.sprite(px, bmp.width, bmp.height)
-                      } catch (_: Exception) {}
-                  }
-                  sprites = if (m.size == 12) m else HashMap()
-              }
-
-              override fun onStartCommand(i: Intent?, fl: Int, id: Int): Int {
-                  if (i == null || proj != null) return START_NOT_STICKY
-                  try {
-                      getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("c", "ChessScan", NotificationManager.IMPORTANCE_LOW))
-                      startForeground(1, Notification.Builder(this, "c").setContentTitle("ChessScan đang chạy").setSmallIcon(android.R.drawable.ic_menu_view).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                      sp = getSharedPreferences("p", MODE_PRIVATE)
-                      wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                      dp = resources.displayMetrics.density
-                      val bd = wm.maximumWindowMetrics.bounds
-                      W = bd.width(); H = bd.height()
-                      val pr = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("rc", 0), i.getParcelableExtra<Intent>("d")!!)
-                      proj = pr
-                      pr.registerCallback(object : MediaProjection.Callback() { override fun onStop() { ui.post { stopSelf() } } }, ui)
-                      reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 4)
-                      vd = pr.createVirtualDisplay("cs", W, H, resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, null)
-                      runCatching { sp.getString("box", null)?.split(",")?.map { it.toInt() }?.let { if (it.size == 3 && it[0] + it[2] <= W && it[1] + it[2] <= H) box = it.toIntArray() } }
-                      loadSprites()
-                      sS = if (sprites.isEmpty()) "Thiếu bộ quân mẫu trong app, cần thế ban đầu để học." else if (box == null) "Bấm Vùng để khoanh bàn cờ." else "Đang quét…"
-                      buildUi()
-                      startEngine()
-                      refreshStatus()
-                      thread(isDaemon = true) { loop() }
-                  } catch (ex: Exception) {
-                      Toast.makeText(this, "Lỗi khởi động: " + ex.message, Toast.LENGTH_LONG).show()
-                      stopSelf()
-                  }
-                  return START_NOT_STICKY
-              }
-
-              private fun buildUi() {
-                  arrow = ArrowView(this)
-                  arrow.box = box
-                  add(arrow, lp(-1, -1, NF or NT or LS or NL))
-                  bar = LinearLayout(this)
-                  bar.orientation = LinearLayout.VERTICAL
-                  bar.setBackgroundColor(0xE6101614.toInt())
-                  bar.setPadding(d(10), d(8), d(10), d(8))
-                  status = TextView(this)
-                  status.setTextColor(Color.WHITE)
-                  status.textSize = 12f
-                  status.setPadding(0, 0, 0, d(6))
-                  status.text = eS + "\n" + sS
-                  miniRow = LinearLayout(this)
-                  prev = PreviewView(this)
-                  mini = MiniBoard(this)
-                  miniRow.addView(prev, LinearLayout.LayoutParams(d(124), d(124)))
-                  val ml = LinearLayout.LayoutParams(d(124), d(124))
-                  ml.leftMargin = d(8)
-                  miniRow.addView(mini, ml)
-                  val row = LinearLayout(this)
-                  row.addView(btn("Vùng") { editRegion() })
-                  row.addView(btn("Cài đặt") { toggleSettings() })
-                  row.addView(btn("Ẩn") { showBar(false) })
-                  row.addView(btn("Dừng") { stopSelf() })
-                  bar.addView(status)
-                  bar.addView(miniRow)
-                  bar.addView(row)
-                  barLp = lp(d(280), -2, NF)
-                  barLp.gravity = Gravity.TOP or Gravity.START
-                  bar.measure(View.MeasureSpec.makeMeasureSpec(d(280), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                  barLp.x = (W - d(280)) / 2
-                  barLp.y = H - bar.measuredHeight - d(90)
-                  var dx = 0f
-                  var dy = 0f
-                  var x0 = 0
-                  var y0 = 0
-                  status.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; x0 = barLp.x; y0 = barLp.y }
-                          MotionEvent.ACTION_MOVE -> { barLp.x = x0 + (e.rawX - dx).toInt(); barLp.y = y0 + (e.rawY - dy).toInt(); wm.updateViewLayout(bar, barLp) }
-                      }
-                      true
-                  }
-                  add(bar, barLp)
-                  bubble = TextView(this)
-                  bubble.text = "♞"
-                  bubble.textSize = 24f
-                  bubble.setTextColor(Color.WHITE)
-                  bubble.gravity = Gravity.CENTER
-                  val g = GradientDrawable()
-                  g.shape = GradientDrawable.OVAL; g.setColor(0xDD1F6B52.toInt()); g.setStroke(d(2), Color.WHITE)
-                  bubble.background = g
-                  val bl = lp(d(52), d(52), NF)
-                  bl.gravity = Gravity.TOP or Gravity.START
-                  bl.x = W - d(80); bl.y = H / 3
-                  bubble.visibility = View.GONE
-                  var bx = 0f
-                  var by = 0f
-                  var bx0 = 0
-                  var by0 = 0
-                  var moved = false
-                  bubble.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> { bx = e.rawX; by = e.rawY; bx0 = bl.x; by0 = bl.y; moved = false }
-                          MotionEvent.ACTION_MOVE -> {
-                              val ex = e.rawX - bx
-                              val ey = e.rawY - by
-                              if (abs(ex) + abs(ey) > d(8)) moved = true
-                              if (moved) { bl.x = bx0 + ex.toInt(); bl.y = by0 + ey.toInt(); wm.updateViewLayout(bubble, bl) }
-                          }
-                          MotionEvent.ACTION_UP -> if (!moved) showBar(true)
-                      }
-                      true
-                  }
-                  add(bubble, bl)
-                  applyUi()
-              }
-
-              private fun applyUi() {
-                  ui.post {
-                      arrow.frame = sp.getBoolean("frame", true)
-                      miniRow.visibility = if (sp.getBoolean("mini", true)) View.VISIBLE else View.GONE
-                      val cw = COLS[sp.getInt("cw", 3)]
-                      val cb = COLS[sp.getInt("cb", 2)]
-                      arrow.col[0] = cw; arrow.col[1] = cb; mini.col[0] = cw; mini.col[1] = cb
-                      if (!sp.getBoolean("showw", true)) arrow.mv[0] = null
-                      if (!sp.getBoolean("showb", true)) arrow.mv[1] = null
-                      arrow.invalidate(); mini.invalidate()
-                  }
-              }
-
-              private fun showBar(on: Boolean) {
-                  ui.post {
-                      bar.visibility = if (on) View.VISIBLE else View.GONE
-                      bubble.visibility = if (on) View.GONE else View.VISIBLE
-                      if (!on) { settings?.let { drop(it) }; settings = null }
-                  }
-              }
-
-              private fun moveBar(b: IntArray) {
-                  ui.post {
-                      barLp.y = if (b[1] + b[2] / 2 > H / 2) d(50) else H - bar.height - d(90)
-                      try { wm.updateViewLayout(bar, barLp) } catch (_: Exception) {}
-                  }
-              }
-
-              private fun editRegion() {
-                  paused = true
-                  ui.post {
-                      bar.visibility = View.GONE
-                      bubble.visibility = View.GONE
-                      settings?.let { drop(it) }; settings = null
-                      arrow.mv[0] = null; arrow.mv[1] = null; arrow.frame = false; arrow.invalidate()
-                      val b = box
-                      val s0 = if (b != null) b[2].toFloat() else min(W, H) * .6f
-                      val x0 = if (b != null) b[0].toFloat() else (W - s0) / 2
-                      val y0 = if (b != null) b[1].toFloat() else (H - s0) / 2
-                      val rv = RegionView(this, x0, y0, s0, W.toFloat(), H.toFloat())
-                      val root = FrameLayout(this)
-                      root.addView(rv, FrameLayout.LayoutParams(-1, -1))
-                      val tip = TextView(this)
-                      tip.text = "Kéo 4 góc cho khung xanh khớp bàn cờ (kéo bên trong để dời), rồi bấm OK"
-                      tip.setTextColor(Color.WHITE); tip.setBackgroundColor(0xAA000000.toInt()); tip.textSize = 14f
-                      tip.setPadding(d(12), d(8), d(12), d(8))
-                      val tl = FrameLayout.LayoutParams(-1, -2)
-                      tl.gravity = Gravity.TOP
-                      tl.topMargin = d(30)
-                      root.addView(tip, tl)
-                      val row = LinearLayout(this)
-                      val no = btn("Hủy") { finishEdit(root, null) }
-                      val ok = btn("OK") { finishEdit(root, floatArrayOf(rv.fx, rv.fy, rv.fs)) }
-                      no.textSize = 18f; ok.textSize = 18f
-                      row.addView(no); row.addView(ok)
-                      val rl = FrameLayout.LayoutParams(-2, -2)
-                      rl.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                      rl.bottomMargin = d(110)
-                      root.addView(row, rl)
-                      add(root, lp(-1, -1, NF or LS or NL))
-                  }
-              }
-
-              private fun finishEdit(root: View, r: FloatArray?) {
-                  drop(root)
-                  arrow.frame = sp.getBoolean("frame", true)
-                  showBar(true)
-                  if (r == null) { paused = false; return }
-                  sS = "Đang căn lưới…"; refreshStatus()
-                  thread {
-                      try {
-                          Thread.sleep(180)
-                          var b = intArrayOf(r[0].roundToInt(), r[1].roundToInt(), r[2].roundToInt())
-                          refreshFrame()
-                          val g = withFrame { fr ->
-                              val px = pix(fr, 0, 0, W, H)
-                              IntArray(W * H) { gray(px[it]) }
-                          }
-                          if (g != null) b = Rec.fit(g, W, H, b[0], b[1], b[2])
-                          val x = max(0, min(b[0], W - 80))
-                          val y = max(0, min(b[1], H - 80))
-                          val sz = max(80, min(b[2], min(W - x, H - y)))
-                          val nb = intArrayOf(x, y, sz)
-                          box = nb; cur = null; resetNow = true
-                          sp.edit().putString("box", nb.joinToString(",")).apply()
-                          ui.post { arrow.box = nb }
-                          moveBar(nb)
-                          sS = "Đang quét…"; mS = ""
-                          refreshStatus()
-                      } catch (e: Exception) {
-                          sS = "Lỗi căn lưới: " + e.javaClass.simpleName + " " + (e.message ?: "")
-                          refreshStatus()
-                      } finally {
-                          paused = false
-                      }
-                  }
-              }
-
-              private fun toggleSettings() {
-                  val old = settings
-                  if (old != null) { drop(old); settings = null; return }
-                  val v = LinearLayout(this)
-                  v.orientation = LinearLayout.VERTICAL
-                  v.setPadding(d(14), d(10), d(14), d(12))
-                  fun label(t: String): TextView {
-                      val x = TextView(this)
-                      x.text = t; x.setTextColor(Color.WHITE); x.textSize = 13f; x.setPadding(0, d(8), 0, d(2))
-                      v.addView(x)
-                      return x
-                  }
-                  fun seek(name: String, key: String, max: Int, def: Int, fmt: (Int) -> String, done: () -> Unit) {
-                      val l = label("")
-                      val s = SeekBar(this)
-                      s.max = max; s.progress = sp.getInt(key, def)
-                      l.text = name + ": " + fmt(s.progress)
-                      s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar, p: Int, u: Boolean) { l.text = name + ": " + fmt(p); sp.edit().putInt(key, p).apply() }
-                          override fun onStartTrackingTouch(sb: SeekBar) {}
-                          override fun onStopTrackingTouch(sb: SeekBar) { done() }
-                      })
-                      v.addView(s)
-                  }
-                  fun swc(name: String, key: String, def: Boolean) {
-                      val s = Switch(this)
-                      s.text = name; s.setTextColor(Color.WHITE); s.textSize = 13f; s.isChecked = sp.getBoolean(key, def)
-                      s.setOnCheckedChangeListener { _, c -> sp.edit().putBoolean(key, c).apply(); applyUi(); resetNow = true; cur = null }
-                      v.addView(s)
-                  }
-                  fun colorRow(title: String, key: String) {
-                      label(title)
-                      val cr = LinearLayout(this)
-                      for (i in COLS.indices) {
-                          val c = View(this)
-                          val g = GradientDrawable()
-                          g.shape = GradientDrawable.OVAL; g.setColor(COLS[i] or 0xFF000000.toInt()); g.setStroke(d(2), Color.WHITE)
-                          c.background = g
-                          c.setOnClickListener { sp.edit().putInt(key, i).apply(); applyUi() }
-                          val cl = LinearLayout.LayoutParams(d(34), d(34))
-                          cl.rightMargin = d(10)
-                          cr.addView(c, cl)
-                      }
-                      v.addView(cr)
-                  }
-                  seek("Độ mạnh Stockfish (Skill)", "skill", 20, 20, { "$it" }, { engOpts() })
-                  seek("Thời gian nghĩ mỗi bên", "msp", 20, 2, { "${100 + it * 50} ms" }, {})
-                  seek("Số luồng CPU", "thr", 3, 1, { "${it + 1}" }, { engOpts() })
-                  swc("Gợi ý nước cho Trắng", "showw", true)
-                  swc("Gợi ý nước cho Đen", "showb", true)
-                  colorRow("Màu mũi tên của Trắng", "cw")
-                  colorRow("Màu mũi tên của Đen", "cb")
-                  swc("Hiện khung vùng quét", "frame", true)
-                  swc("Hiện ảnh quét và bàn cờ nhỏ", "mini", true)
-                  val ob = btn("") {}
-                  fun otxt() = "Hướng bàn cờ: " + arrayOf("Tự động", "Trắng ở dưới", "Đen ở dưới")[sp.getInt("orient", 0)]
-                  ob.text = otxt()
-                  ob.setOnClickListener { sp.edit().putInt("orient", (sp.getInt("orient", 0) + 1) % 3).apply(); ob.text = otxt(); resetNow = true; cur = null }
-                  v.addView(ob)
-                  v.addView(btn("Khởi động lại Stockfish") { engRestarts = 0; startEngine() })
-                  v.addView(btn("Xóa bộ quân đã học (dùng lại bộ mẫu)") { tpl = null; cur = null; resetNow = true })
-                  v.addView(btn("Đóng") { settings?.let { drop(it) }; settings = null })
-                  val sv = ScrollView(this)
-                  sv.setBackgroundColor(0xF2101614.toInt())
-                  sv.addView(v)
-                  val l = lp(d(300), H * 62 / 100, NF)
-                  l.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                  l.y = d(50)
-                  add(sv, l)
-                  settings = sv
-              }
-
-              private fun refreshFrame(): Boolean = synchronized(fl) {
-                  val im = reader.acquireLatestImage()
-                  if (im == null) false else { held?.close(); held = im; true }
-              }
-
-              private fun <T> withFrame(f: (Image) -> T): T? = synchronized(fl) {
-                  val h = held
-                  if (h == null) null else f(h)
-              }
-
-              private fun grid(im: Image, b: IntArray): IntArray {
-                  val pl = im.planes[0]
-                  val buf = pl.buffer
-                  val rs = pl.rowStride
-                  val g = IntArray(48 * 48 * 3)
-                  for (cy in 0 until 48) for (cx in 0 until 48) {
-                      var r = 0; var gg = 0; var bb = 0
-                      for (k in 0..3) {
-                          val x = b[0] + ((cx / 6 + .2f + (cx % 6 + (if ((k and 1) == 0) .25f else .75f)) / 10f) * b[2] / 8f).toInt()
-                          val y = b[1] + ((cy / 6 + .2f + (cy % 6 + (if ((k and 2) == 0) .25f else .75f)) / 10f) * b[2] / 8f).toInt()
-                          val i = y * rs + x * 4
-                          r += buf.get(i).toInt() and 255
-                          gg += buf.get(i + 1).toInt() and 255
-                          bb += buf.get(i + 2).toInt() and 255
-                      }
-                      val o = (cy * 48 + cx) * 3
-                      g[o] = r / 4; g[o + 1] = gg / 4; g[o + 2] = bb / 4
-                  }
-                  return g
-              }
-
-              private fun gdiff(a: IntArray, b: IntArray): Int {
-                  var n = 0
-                  for (i in 0 until 48 * 48) { val o = i * 3; if (abs(a[o] - b[o]) + abs(a[o + 1] - b[o + 1]) + abs(a[o + 2] - b[o + 2]) > 60) n++ }
-                  return n
-              }
-
-              private fun builtin(cn: Array<FloatArray>): HashMap<String, FloatArray> {
-                  val c = spCn
-                  val t = spT
-                  if (c != null && t != null && (0..1).all { p -> (0..2).all { abs(c[p][it] - cn[p][it]) < 4f } }) return t
-                  val nt = Rec.fromSprites(sprites, cn)
-                  spCn = cn; spT = nt
-                  return nt
-              }
-
-              private fun showPreview(px: IntArray, s: Int) {
-                  val bmp = Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888)
-                  ui.post { prev.bmp = bmp; prev.invalidate() }
-              }
-
-              private fun showMini(a: CharArray) { ui.post { mini.d = a; mini.invalidate() } }
-
-              private var job: CharArray? = null
+          # Replace the old search queue implementation.
+          block('@Synchronized private fun startNextSearch', 'private fun scoreText(', r'''private var job: CharArray? = null
           private var queue = mutableListOf<Int>()
           private var busy = false
           private var ready = false
@@ -1260,187 +278,64 @@ jobs:
               }
           }
 
-          private fun scoreText(sc: String): String {
-                  if (sc.isEmpty()) return ""
-                  val p = sc.split(" ")
-                  val v = p.getOrNull(1)?.toIntOrNull() ?: return ""
-                  return if (p[0] == "mate") (if (v > 0) "M$v" else "-M${-v}") else String.format("%+.2f", v / 100f)
-              }
+          ''')
 
-              private fun showMoves() {
-                  val f = flip()
-                  val lines = ArrayList<String>()
-                  val arr = arrayOfNulls<IntArray>(2)
-                  for (k in 0..1) {
-                      val m = bm[k]
-                      if (m.length < 4) continue
-                      arr[k] = intArrayOf(Rec.idx(m.substring(0, 2), f), Rec.idx(m.substring(2, 4), f))
-                      lines.add((if (k == 0) "Trắng: " else "Đen: ") + m.substring(0, 2) + "→" + m.substring(2, 4) + "  " + scoreText(scs[k]))
-                  }
-                  if (cmp.isNotEmpty()) lines.add(cmp)
-                  mS = lines.joinToString("\n")
-                  refreshStatus()
-                  ui.post {
-                      for (k in 0..1) {
-                          arrow.mv[k] = if (arr[k] != null && sp.getBoolean(if (k == 0) "showw" else "showb", true)) arr[k] else null
-                          mini.mv[k] = arr[k]
-                      }
-                      arrow.invalidate(); mini.invalidate()
-                  }
-              }
-
-              private fun tick() {
-                  val b = box
-                  if (b == null || paused) { gridLast = null; return }
-                  if (resetNow) { resetNow = false; gridLast = null; cand = null; candN = 0; retries = 0; force = true }
-                  if (!refreshFrame() && !force) return
-                  val gc = withFrame { grid(it, b) } ?: return
-                  val gl = gridLast
-                  if (!force && gl != null && gdiff(gl, gc) < 5) return
-                  force = false
-
-                  // Chờ ngắn để hiệu ứng quân di chuyển ổn định (~70-100ms thay vì 1-2 giây)
-                  var pg = gc
-                  var stable = 0
-                  var n = 0
-                  while (n < 5 && stable < 1) {
-                      Thread.sleep(22)
-                      refreshFrame()
-                      val g2 = withFrame { grid(it, b) } ?: break
-                      if (gdiff(pg, g2) < 3) stable++ else stable = 0
-                      pg = g2
-                      n++
-                  }
-
-                  val px = withFrame { pix(it, b[0], b[1], b[2], b[2]) } ?: return
-                  gridLast = pg
-                  showPreview(px, b[2])
-                  val ps = Array(64) { Rec.prep(px, b[2], it / 8, it % 8) }
-                  val sl = Rec.startLike(ps)
-                  if (sl != 0) {
-                      autoFlip = sl == 2
-                      tpl = Rec.learn(ps, autoFlip)
-                      cur = null; cand = null; candN = 0
-                  }
-                  val cn = Rec.colors(ps)
-                  var rd: Rd? = null
-                  if (sprites.isNotEmpty()) rd = Rec.recog(ps, builtin(cn))
-                  val lt = tpl
-                  if (lt != null) { val r2 = Rec.recog(ps, lt); if (rd == null || r2.err < rd.err) rd = r2 }
-                  if (rd == null) { sS = "Thiếu bộ quân mẫu. Đợi thế ban đầu để app tự học."; refreshStatus(); return }
-                  val a = rd.a
-                  if (!Rec.valid(a)) {
-                      sS = "Chưa đọc được bàn cờ (thiếu vua hoặc khung lệch). Đang thử lại…"
-                      refreshStatus()
-                      if (retries++ < 8) force = true
-                      return
-                  }
-                  retries = 0
-                  val pv = cur
-                  if (pv != null) {
-                      if (pv.contentEquals(a)) { showMoves(); return }
-                      if (!Rec.plausible(pv, a)) {
-                          val c = cand
-                          if (c != null && c.contentEquals(a)) candN++ else { cand = a; candN = 1 }
-                          if (candN < 2) { force = true; return }
-                      }
-                  }
-                  cand = null; candN = 0
-                  if (sp.getInt("orient", 0) == 0 && sl == 0 && (pv == null || !Rec.plausible(pv, a))) {
-                      val ws = Rec.wbScore(a)
-                      if (ws != null) { if (ws > 1f) autoFlip = false else if (ws < -1f) autoFlip = true }
-                  }
-                  cmp = ""
-                  val mv = Rec.mover(pv, a)
-                  if (pv != null && mv != null) {
-                      val bs = bm[if (mv) 0 else 1]
-                      if (bs.length >= 4) {
-                          val f = Rec.idx(bs.substring(0, 2), flip())
-                          val t2 = Rec.idx(bs.substring(2, 4), flip())
-                          val ok = pv[f] != ' ' && a[f] == ' ' && a[t2] != ' ' && a[t2].isUpperCase() == pv[f].isUpperCase()
-                          cmp = (if (ok) "✓ " else "✗ ") + "Nước đi (" + (if (mv) "Trắng" else "Đen") + ") " + (if (ok) "trùng" else "khác") + " engine"
-                      }
-                  }
-                  cur = a
-                  sS = "Đang quét ✓"
-                  showMini(a)
-                  go(a, if (mv == true) 1 else 0)
-              }
-
-              private fun loop() {
-                  while (alive) {
-                      Thread.sleep(12)
-                      try { watchdog(); tick() } catch (e: Exception) {
-                          sS = "Lỗi quét: " + e.javaClass.simpleName + " " + (e.message ?: "")
-                          refreshStatus()
-                          force = true
-                          Thread.sleep(400)
-                      }
-                  }
-              }
-
-              override fun onDestroy() {
-                  alive = false
-                  try { ArrayList(views).forEach { wm.removeView(it) } } catch (_: Exception) {}
-                  eng?.close()
-                  synchronized(fl) { held?.close(); held = null }
-                  vd?.release()
-                  proj?.stop()
-                  super.onDestroy()
+          # Match Stockfish's legal-position constraints.
+          block('fun valid(a: CharArray)', 'fun plausible(', r'''fun valid(a: CharArray): Boolean {
+              if ((0..7).any { a[it] == 'P' || a[it] == 'p' || a[56 + it] == 'P' || a[56 + it] == 'p' }) return false
+              return listOf("KQRBNP", "kqrbnp").all { s ->
+                  val n = IntArray(6) { i -> a.count { it == s[i] } }
+                  n[0] == 1 && n[5] <= 8 && max(0, n[1] - 1) + max(0, n[2] - 2) + max(0, n[3] - 2) + max(0, n[4] - 2) <= 8 - n[5]
               }
           }
-          KTEOF
-      - name: Piece sprites
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq librsvg2-bin
-          mkdir -p app/src/main/assets/pieces /tmp/svg
-          for c in w b; do
-            for t in K Q R B N P; do
-              curl -sfL "https://raw.githubusercontent.com/lichess-org/lila/master/public/piece/cburnett/$c$t.svg" -o "/tmp/svg/$c$t.svg"
-              rsvg-convert -w 96 -h 96 "/tmp/svg/$c$t.svg" -o "app/src/main/assets/pieces/$c$t.png"
-            done
-          done
-          ls app/src/main/assets/pieces | wc -l
-      - name: Get Stockfish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p /tmp/sf app/src/main/jniLibs/arm64-v8a
-          gh release download --repo official-stockfish/Stockfish --pattern '*android*arm64*' --dir /tmp/sf
-          cd /tmp/sf
-          for f in *.tar.gz *.tgz; do
-            [ -f "$f" ] && tar -xzf "$f"
-          done
-          B=$(find /tmp/sf -type f \( -name 'stockfish*' -o -name 'sf*' \) ! -name '*.tar*' ! -name '*.tgz' ! -name '*.nnue' -size +3M | head -1)
-          echo "Stockfish binary: $B"
-          test -n "$B"
-          cd "$GITHUB_WORKSPACE"
-          cp "$B" app/src/main/jniLibs/arm64-v8a/libstockfish.so
-          chmod 755 app/src/main/jniLibs/arm64-v8a/libstockfish.so
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: chessscan-debug-key
 
-      - name: Debug key
-        run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -keystore ~/.android/debug.keystore \
-              -storepass android -keypass android -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          ''', REC)
 
       - name: Build APK
         run: gradle assembleDebug --no-daemon --stacktrace
+
       - uses: actions/upload-artifact@v4
         with:
           name: ChessScan-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "ChessScan v${{ github.run_number }}" --notes "Tải app-debug.apk rồi cài"
+          gh release create "v2.${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ChessScan v2.${{ github.run_number }}" \
+            --notes "Tải app-debug.apk rồi cài. Stockfish (GPLv3): https://github.com/official-stockfish/Stockfish"
+
+      - name: Export full workflow
+        shell: python
+        run: |
+          import os, re, subprocess, pathlib
+          workflow_path = os.environ['GITHUB_WORKFLOW_REF'].split('@')[0].split('/', 2)[2]
+          me = pathlib.Path(workflow_path).read_text()
+          keys = me[me.index('      - uses: actions/cache@v4'):me.index('      - name: Patch')]
+
+          def fixed(match):
+              body = pathlib.Path(match[2]).read_text().splitlines()
+              return (
+                  match[0].split('\n')[0] + '\n' +
+                  ''.join((match[1] + line).rstrip() + '\n' for line in body) +
+                  match[1] + 'KTEOF\n'
+              )
+
+          old = pathlib.Path('/tmp/old.yml').read_text()
+          full = re.sub(
+              r"^( +)cat > (\S+) <<'KTEOF'\n.*?^\1KTEOF\n",
+              fixed, old, flags=re.M | re.S
+          )
+          full = full.replace('      - name: Build APK', keys + '      - name: Build APK', 1)
+          pathlib.Path('build-full.yml').write_text(full)
+          subprocess.run(
+              'git add build-full.yml && (git diff --cached --quiet || '
+              '(git -c user.name=ci -c user.email=ci@users.noreply.github.com '
+              'commit -qm "Add build-full.yml" && git push -q origin HEAD:$GITHUB_REF_NAME))',
+              shell=True, check=True
+          )
