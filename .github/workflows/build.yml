@@ -183,14 +183,20 @@ jobs:
           patch('"thr", 1, 0,', '"thr", 3, 1,')
           patch('Hash value 8', 'Hash value 32')
 
-          # Draw move indicators on square edges.
+          # Draw both the engine arrow and outlined source/destination squares.
+          # drawArrow is the original helper already present in CapService.kt.
           patch('for (k in 0..1) { val m = mv[k]; if (m != null) drawArrow(cv, p, b[0].toFloat(), b[1].toFloat(), b[2] / 8f, m, col[k]) }', r'''val q = b[2] / 8f
           for (k in 0..1) {
               val m = mv[k] ?: continue
-              p.style = Paint.Style.STROKE; p.color = col[k]
+              // Keep the clear directional arrow.
+              drawArrow(cv, p, b[0].toFloat(), b[1].toFloat(), q, m, col[k])
+
+              // Also outline the from/to squares so the move is easy to locate.
+              p.style = Paint.Style.STROKE
+              p.color = col[k]
               for (j in 0..1) {
-                  val w = q * (if (j == 0) .05f else .11f)
-                  val o = k * q * .05f + w / 2
+                  val w = q * (if (j == 0) .045f else .085f)
+                  val o = k * q * .045f + w / 2
                   p.strokeWidth = w
                   val x = b[0] + (m[j] % 8) * q
                   val y = b[1] + (m[j] / 8) * q
