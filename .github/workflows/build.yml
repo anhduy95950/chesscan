@@ -70,7 +70,7 @@ jobs:
       - name: Patch
         shell: python
         run: |
-          import pathlib
+          import pathlib, re
           K = 'app/src/main/java/com/example/chessscan/'
           CS, REC = K + 'CapService.kt', K + 'Rec.kt'
           def patch(old, new, f=CS):
@@ -97,6 +97,17 @@ jobs:
           patch('forEachLine(cb)', 'forEachLine { if (!closed) cb(it) }')
           patch('cb("__exit__")', 'if (!closed) cb("__exit__")')
           patch('fun close() {', 'fun close() {\nclosed = true')
+
+          # Fix android.os.Process vs java.lang.Process collision in CapService.kt
+          cs_path = pathlib.Path(CS)
+          cs_src = cs_path.read_text()
+          if 'import android.os.Process\n' in cs_src:
+              cs_src = cs_src.replace('import android.os.Process\n', 'import android.os.Process as AndroidProcess\n', 1)
+              cs_src = re.sub(r'(?<!as )(?<!\.)\bProcess\.myPid\(\)', 'AndroidProcess.myPid()', cs_src)
+              cs_src = re.sub(r'(?<!as )(?<!\.)\bProcess\.setThreadPriority\(', 'AndroidProcess.setThreadPriority(', cs_src)
+          cs_src = re.sub(r':\s*Process\?', ': java.lang.Process?', cs_src)
+          cs_src = re.sub(r'\bas\s+Process\b', 'as java.lang.Process', cs_src)
+          cs_path.write_text(cs_src)
 
           # Speed
           patch('PixelFormat.RGBA_8888, 2)', 'PixelFormat.RGBA_8888, 4)')
